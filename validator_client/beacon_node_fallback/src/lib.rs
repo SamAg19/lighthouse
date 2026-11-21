@@ -4,6 +4,7 @@
 
 pub mod beacon_head_monitor;
 pub mod beacon_node_health;
+pub mod bid_relay;
 
 use beacon_head_monitor::{
     BeaconHeadCache, HeadEvent, PayloadAvailableEvent, poll_head_event_from_beacon_nodes,
@@ -13,6 +14,7 @@ use beacon_node_health::{
     BeaconNodeHealth, BeaconNodeSyncDistanceTiers, ExecutionEngineHealth, IsOptimistic,
     SyncDistanceTier, check_node_health,
 };
+use bid_relay::relay_best_execution_payload_bids;
 use clap::ValueEnum;
 use eth2::{BeaconNodeHttpClient, Timeouts};
 use futures::future;
@@ -137,6 +139,40 @@ pub fn start_fallback_updater_service<T: SlotClock + 'static, E: EthSpec>(
         };
 
         executor.spawn(pa_future, "payload_available_monitoring");
+    }
+
+    let beacon_nodes_ref = beacon_nodes.clone();
+
+    if let Some(gloas_fork_epoch) = beacon_nodes_ref.spec.gloas_fork_epoch {
+        let gloas_fork_slot = gloas_fork_epoch.start_slot(E::slots_per_epoch());
+        let slot_clock = slot_clock.clone();
+        let bid_relay_future = async move {
+            while slot_clock
+                .now()
+                .is_none_or(|current_slot| current_slot < gloas_fork_slot)
+            {
+                let sleep_time = slot_clock
+                    .duration_to_slot(gloas_fork_slot)
+                    .unwrap_or_else(|| beacon_nodes_ref.spec.get_slot_duration());
+                sleep(sleep_time).await;
+            }
+            loop {
+                if let Err(error) =
+                    relay_best_execution_payload_bids::<E, T>(beacon_nodes_ref.clone()).await
+                {
+                    warn!(
+                        error,
+                        "Execution payload bid relay failed, retrying next slot"
+                    );
+                    let sleep_time = slot_clock
+                        .duration_to_next_slot()
+                        .unwrap_or_else(|| beacon_nodes_ref.spec.get_slot_duration());
+                    sleep(sleep_time).await;
+                }
+            }
+        };
+
+        executor.spawn(bid_relay_future, "execution_payload_bid_relay");
     }
 
     let future = async move {
