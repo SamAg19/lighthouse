@@ -176,6 +176,18 @@ pub trait EthSpec: 'static + Default + Sync + Send + Clone + Debug + PartialEq +
      * New in Heze
      */
     type InclusionListCommitteeSize: Unsigned + Clone + Sync + Send + Debug + PartialEq;
+    type MaxValidatorPqRegistrationRequestsPerPayload: Unsigned
+        + Clone
+        + Sync
+        + Send
+        + Debug
+        + PartialEq;
+    type MaxBuilderPqRegistrationRequestsPerPayload: Unsigned
+        + Clone
+        + Sync
+        + Send
+        + Debug
+        + PartialEq;
 
     fn default_spec() -> ChainSpec;
 
@@ -473,6 +485,16 @@ pub trait EthSpec: 'static + Default + Sync + Send + Clone + Debug + PartialEq +
     fn inclusion_list_committee_size() -> usize {
         Self::InclusionListCommitteeSize::to_usize()
     }
+
+    /// Returns the `MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD` constant for this specification.
+    fn max_builder_pq_registration_requests_per_payload() -> usize {
+        Self::MaxBuilderPqRegistrationRequestsPerPayload::to_usize()
+    }
+
+    /// Returns the `MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD` constant for this specification.
+    fn max_validator_pq_registration_requests_per_payload() -> usize {
+        Self::MaxValidatorPqRegistrationRequestsPerPayload::to_usize()
+    }
 }
 
 /// Sets each typenum type from its preset const (the values are in `spec.rs`).
@@ -540,6 +562,10 @@ macro_rules! preset_types {
         type MaxBuilderDepositRequestsPerPayload =
             U<{ $spec::MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD }>;
         type MaxBuilderExitRequestsPerPayload = U<{ $spec::MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD }>;
+        type MaxBuilderPqRegistrationRequestsPerPayload =
+            U<{ $spec::MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD }>;
+        type MaxValidatorPqRegistrationRequestsPerPayload =
+            U<{ $spec::MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD }>;
         type InclusionListCommitteeSize = U<{ $spec::INCLUSION_LIST_COMMITTEE_SIZE }>;
     };
 }
