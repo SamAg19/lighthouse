@@ -377,6 +377,10 @@ pub struct HezePreset {
     pub max_signed_execution_payload_bid_size_heze: u64,
     #[serde(with = "serde_utils::quoted_u64")]
     pub max_signed_inclusion_list_size: u64,
+    #[serde(with = "serde_utils::quoted_u64")]
+    pub max_validator_pq_registration_requests_per_payload: u64,
+    #[serde(with = "serde_utils::quoted_u64")]
+    pub max_builder_pq_registration_requests_per_payload: u64,
 }
 
 impl HezePreset {
@@ -386,6 +390,10 @@ impl HezePreset {
             max_signed_execution_payload_bid_size_heze:
                 E::max_signed_execution_payload_bid_size_heze() as u64,
             max_signed_inclusion_list_size: E::max_signed_inclusion_list_size() as u64,
+            max_validator_pq_registration_requests_per_payload:
+                E::max_validator_pq_registration_requests_per_payload() as u64,
+            max_builder_pq_registration_requests_per_payload:
+                E::max_builder_pq_registration_requests_per_payload() as u64,
         }
     }
 }
