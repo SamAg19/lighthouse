@@ -18,6 +18,7 @@ use crate::{
     metrics::{self, COLD_METRIC, HOT_METRIC},
     parse_data_column_key,
 };
+use bls::Signature;
 use fixed_bytes::FixedBytesExtended;
 use hashlink::lru_cache::LruCache;
 use itertools::{Itertools, process_results};
@@ -685,26 +686,88 @@ impl<E: EthSpec, Hot: ItemStore, Cold: ItemStore> HotColdDB<E, Hot, Cold> {
             .map_err(|e| e.into())
     }
 
+    /// Load a signed execution payload envelope.
+    ///
+    /// `block_slot` is the slot of the block at `block_root`; see `get_payload_envelope_summary`.
     pub fn get_signed_payload_envelope(
         &self,
         block_root: &Hash256,
+        block_slot: Slot,
     ) -> Result<Option<SignedExecutionPayloadEnvelope<E>>, Error> {
-        let Some(summary) = self.get_payload_envelope_summary(block_root)? else {
+        let Some(summary) = self.get_payload_envelope_summary(block_root, block_slot)? else {
             return Ok(None);
         };
         let Some(payload_body) = self.get_payload_body(block_root)? else {
             return Ok(None);
         };
 
-        Ok(Some(summary.into_envelope(payload_body)))
+        Ok(Some(summary.into_envelope(payload_body)?))
     }
 
     /// Load the persistent portion of a signed execution payload envelope.
+    ///
+    /// `block_slot` is the slot of the block at `block_root`. The stored bytes have no fork marker,
+    /// so the summary is decoded with the fork at that slot.
     pub fn get_payload_envelope_summary(
         &self,
         block_root: &Hash256,
+        block_slot: Slot,
     ) -> Result<Option<SignedExecutionPayloadEnvelopeSummary<E>>, Error> {
-        self.hot_db.get(block_root)
+        let fork_name = self.spec.fork_name_at_slot::<E>(block_slot);
+        self.hot_db
+            .get_bytes(DBColumn::PayloadSummary, block_root.as_slice())?
+            .map(|bytes| {
+                SignedExecutionPayloadEnvelopeSummary::from_ssz_bytes_by_fork(&bytes, fork_name)
+                    .map_err(Error::from)
+            })
+            .transpose()
+    }
+
+    /// Load the persistent portion of a signed execution payload envelope, using the slot of the
+    /// stored block at `block_root` to pick the fork.
+    ///
+    /// Only for the payload envelope streamer, which serves blocks that fork choice may have
+    /// pruned and so has no block slot to pass. This costs one extra block read; every other
+    /// caller passes the slot to `get_payload_envelope_summary`.
+    pub fn get_payload_envelope_summary_using_block_fork(
+        &self,
+        block_root: &Hash256,
+    ) -> Result<Option<SignedExecutionPayloadEnvelopeSummary<E>>, Error> {
+        let Some(block_bytes) = self
+            .hot_db
+            .get_bytes(DBColumn::BeaconBlock, block_root.as_slice())?
+        else {
+            // A summary is only stored for an imported block, so a summary without its block
+            // means the database is inconsistent.
+            if self.payload_envelope_summary_exists(block_root)? {
+                return Err(Error::MissingBlock(*block_root));
+            }
+            return Ok(None);
+        };
+        let block_slot = Self::slot_from_signed_block_bytes(&block_bytes)?;
+        self.get_payload_envelope_summary(block_root, block_slot)
+    }
+
+    /// Read the slot from SSZ-encoded `SignedBeaconBlock` bytes, without decoding the block.
+    ///
+    /// The slot is the first field of the `message`, in every fork.
+    fn slot_from_signed_block_bytes(bytes: &[u8]) -> Result<Slot, ssz::DecodeError> {
+        let mut builder = ssz::SszDecoderBuilder::new(bytes);
+        builder.register_anonymous_variable_length_item()?;
+        builder.register_type::<Signature>()?;
+        let mut decoder = builder.build()?;
+
+        decoder.decode_next_with(|message_bytes| {
+            let slot_len = <Slot as Decode>::ssz_fixed_len();
+            let slot_bytes =
+                message_bytes
+                    .get(0..slot_len)
+                    .ok_or(ssz::DecodeError::InvalidByteLength {
+                        len: message_bytes.len(),
+                        expected: slot_len,
+                    })?;
+            Slot::from_ssz_bytes(slot_bytes)
+        })
     }
 
     /// Load the prunable body of a Gloas execution payload.
@@ -1022,17 +1085,32 @@ impl<E: EthSpec, Hot: ItemStore, Cold: ItemStore> HotColdDB<E, Hot, Cold> {
         envelope: &SignedExecutionPayloadEnvelope<E>,
         ops: &mut Vec<KeyValueStoreOp>,
     ) {
-        let payload = &envelope.message.payload;
+        // The tuple has the same SSZ container layout as `ExecutionPayloadBody`, and the same types
+        // for the Gloas and Heze payloads.
+        let payload_body_bytes = match envelope {
+            SignedExecutionPayloadEnvelope::Gloas(envelope) => {
+                let payload = &envelope.message.payload;
+                (
+                    &payload.transactions,
+                    &payload.withdrawals,
+                    &payload.block_access_list,
+                )
+                    .as_ssz_bytes()
+            }
+            SignedExecutionPayloadEnvelope::Heze(envelope) => {
+                let payload = &envelope.message.payload;
+                (
+                    &payload.transactions,
+                    &payload.withdrawals,
+                    &payload.block_access_list,
+                )
+                    .as_ssz_bytes()
+            }
+        };
         ops.push(KeyValueStoreOp::PutKeyValue(
             DBColumn::PayloadBody,
             key.as_slice().into(),
-            // The tuple has the same SSZ container layout as `ExecutionPayloadBody`.
-            (
-                &payload.transactions,
-                &payload.withdrawals,
-                &payload.block_access_list,
-            )
-                .as_ssz_bytes(),
+            payload_body_bytes,
         ));
 
         self.payload_envelope_summary_as_kv_store_op(key, envelope, ops);
@@ -1047,7 +1125,7 @@ impl<E: EthSpec, Hot: ItemStore, Cold: ItemStore> HotColdDB<E, Hot, Cold> {
     ) {
         let summary = SignedExecutionPayloadEnvelopeSummary::from(envelope);
         ops.push(KeyValueStoreOp::PutKeyValue(
-            SignedExecutionPayloadEnvelopeSummary::<E>::db_column(),
+            DBColumn::PayloadSummary,
             key.as_slice().into(),
             summary.as_ssz_bytes(),
         ));
@@ -4057,8 +4135,8 @@ mod tests {
         let split_block_root = Hash256::repeat_byte(0x11);
         let withheld_block_root = Hash256::repeat_byte(0x22);
         let full_block_root = Hash256::repeat_byte(0x33);
-        let envelope = SignedExecutionPayloadEnvelope {
-            message: ExecutionPayloadEnvelope {
+        let envelope = SignedExecutionPayloadEnvelope::Gloas(SignedExecutionPayloadEnvelopeGloas {
+            message: ExecutionPayloadEnvelopeGloas {
                 payload: ExecutionPayloadGloas {
                     slot_number: Slot::new(2),
                     ..Default::default()
@@ -4069,7 +4147,7 @@ mod tests {
                 parent_beacon_block_root: Hash256::ZERO,
             },
             signature: Signature::empty(),
-        };
+        });
         store
             .put_payload_envelope(&full_block_root, &envelope)
             .expect("envelope should be stored");

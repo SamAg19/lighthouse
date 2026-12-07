@@ -1375,11 +1375,17 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
         Ok(self.store.get_blinded_block(block_root)?)
     }
 
+    /// Load the signed execution payload envelope for the block at `block_root`.
+    ///
+    /// `block_slot` is the slot of that block; it selects the fork to decode the stored summary.
     pub fn get_payload_envelope(
         &self,
         block_root: &Hash256,
+        block_slot: Slot,
     ) -> Result<Option<SignedExecutionPayloadEnvelope<T::EthSpec>>, Error> {
-        Ok(self.store.get_signed_payload_envelope(block_root)?)
+        Ok(self
+            .store
+            .get_signed_payload_envelope(block_root, block_slot)?)
     }
 
     /// Return the status of a block as it progresses through the various caches of the beacon
@@ -5426,12 +5432,13 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
 
         let parent_block_root = forkchoice_update_params.head_root;
 
-        let (unadvanced_state, unadvanced_state_root, parent_bid_block_hash) =
+        let (unadvanced_state, unadvanced_state_root, parent_bid_block_hash, parent_block_slot) =
             if parent_block_root == head_block_root {
                 (
                     Cow::Borrowed(head_state),
                     cached_head.head_state_root(),
                     head_block.payload_bid_block_hash().ok(),
+                    head_block.slot(),
                 )
             } else {
                 let block = self
@@ -5445,6 +5452,7 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
                     Cow::Owned(state),
                     state_root,
                     block.payload_bid_block_hash().ok(),
+                    block.slot(),
                 )
             };
 
@@ -5496,13 +5504,17 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
                 Some(requests) => requests,
                 None => self
                     .store
-                    .get_payload_envelope_summary(&parent_block_root)?
+                    .get_payload_envelope_summary(&parent_block_root, parent_block_slot)?
                     .map(|summary| summary.execution_requests)
                     .ok_or(Error::MissingExecutionPayloadEnvelope(parent_block_root))?,
             };
 
-            apply_parent_execution_payload(&mut advanced_state, &execution_requests, &self.spec)
-                .map_err(Error::PrepareProposerFailed)?;
+            apply_parent_execution_payload(
+                &mut advanced_state,
+                execution_requests.to_ref(),
+                &self.spec,
+            )
+            .map_err(Error::PrepareProposerFailed)?;
         }
 
         get_expected_withdrawals(&advanced_state, &self.spec)
@@ -7806,7 +7818,7 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
             let opt_envelope = if block.fork_name_unchecked().gloas_enabled() {
                 let opt_envelope = self
                     .store
-                    .get_signed_payload_envelope(block_root)?
+                    .get_signed_payload_envelope(block_root, block.slot())?
                     .map(Arc::new);
                 let payload_is_canonical = if let Some((_, next_block)) = blocks.get(i + 1) {
                     let block_hash = block.payload_bid_block_hash()?;

@@ -31,7 +31,10 @@ pub use execution_payload_bid::{
     ExecutionPayloadBid, ExecutionPayloadBidGloas, ExecutionPayloadBidHeze, ExecutionPayloadBidRef,
     ExecutionPayloadBidRefMut,
 };
-pub use execution_payload_envelope::ExecutionPayloadEnvelope;
+pub use execution_payload_envelope::{
+    ExecutionPayloadEnvelope, ExecutionPayloadEnvelopeGloas, ExecutionPayloadEnvelopeHeze,
+    ExecutionPayloadEnvelopeRef,
+};
 pub use execution_payload_header::{
     ExecutionPayloadHeader, ExecutionPayloadHeaderBellatrix, ExecutionPayloadHeaderCapella,
     ExecutionPayloadHeaderDeneb, ExecutionPayloadHeaderElectra, ExecutionPayloadHeaderFulu,
@@ -42,10 +45,9 @@ pub use execution_proof::{
     PublicInput, STATELESS_INPUT_SCHEMA_ID, SignedExecutionProofEnvelope,
 };
 pub use execution_requests::{
-    BuilderDepositRequests, BuilderExitRequests, BuilderPqRegistrationRequests,
-    ConsolidationRequests, DepositRequests, ExecutionRequests, ExecutionRequestsElectra,
-    ExecutionRequestsGloas, ExecutionRequestsHeze, ExecutionRequestsRef, RequestType,
-    ValidatorPqRegistrationRequests, WithdrawalRequests,
+    BuilderDepositRequests, BuilderExitRequests, ConsolidationRequests, DepositRequests,
+    ExecutionRequests, ExecutionRequestsElectra, ExecutionRequestsGloas, ExecutionRequestsHeze,
+    ExecutionRequestsRef, RequestType, WithdrawalRequests,
 };
 pub use inclusion_list::{InclusionList, InclusionListCommittee};
 pub use payload::{
@@ -62,6 +64,7 @@ pub use signed_execution_payload_bid::{
 };
 pub use signed_execution_payload_envelope::{
     ExecutionPayloadBody, ExecutionPayloadHeaderGloas, SignedExecutionPayloadEnvelope,
-    SignedExecutionPayloadEnvelopeSummary,
+    SignedExecutionPayloadEnvelopeGloas, SignedExecutionPayloadEnvelopeHeze,
+    SignedExecutionPayloadEnvelopeRef, SignedExecutionPayloadEnvelopeSummary,
 };
 pub use signed_inclusion_list::SignedInclusionList;

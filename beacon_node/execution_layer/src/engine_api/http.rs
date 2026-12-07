@@ -961,7 +961,7 @@ impl HttpJsonRpc {
             ),
             new_payload_request_heze.versioned_hashes,
             new_payload_request_heze.parent_beacon_block_root,
-            types::ExecutionRequestsRef::Gloas(new_payload_request_heze.execution_requests)
+            types::ExecutionRequestsRef::Heze(new_payload_request_heze.execution_requests)
                 .get_execution_requests_list(),
             JsonInclusionListV1(new_payload_request_heze.inclusion_list_transactions),
         ]);

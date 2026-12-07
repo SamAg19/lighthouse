@@ -9,8 +9,8 @@ use tracing::debug;
 use tree_hash::TreeHash;
 use types::{
     ChainSpec, EthSpec, ExecPayload, ExecutionBlockHash, ExecutionPayloadBidRef,
-    ExecutionPayloadEnvelope, Hash256, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Slot,
-    consts::gloas::BUILDER_INDEX_SELF_BUILD,
+    ExecutionPayloadEnvelope, ExecutionPayloadEnvelopeRef, Hash256, SignedBeaconBlock,
+    SignedExecutionPayloadEnvelope, Slot, consts::gloas::BUILDER_INDEX_SELF_BUILD,
 };
 
 use crate::payload_envelope_verification::observed_payload_envelopes::ObservedPayloadEnvelopes;
@@ -47,7 +47,7 @@ pub struct GossipVerificationContext<'a, T: BeaconChainTypes> {
 /// Verify that an execution payload envelope is consistent with its beacon block
 /// and execution bid.
 pub(crate) fn verify_envelope_consistency<E: EthSpec>(
-    envelope: &ExecutionPayloadEnvelope<E>,
+    envelope: &ExecutionPayloadEnvelopeRef<'_, E>,
     block: &SignedBeaconBlock<E>,
     execution_bid: ExecutionPayloadBidRef<E>,
     latest_finalized_slot: Slot,
@@ -175,7 +175,7 @@ pub(crate) fn verify_envelope_consistency<E: EthSpec>(
 
 /// Spec: the transaction count bound of `validate_execution_payload_envelope_gossip`.
 fn verify_payload_transaction_count<T: BeaconChainTypes>(
-    envelope: &ExecutionPayloadEnvelope<T::EthSpec>,
+    envelope: &ExecutionPayloadEnvelope<'_, T::EthSpec>,
     block: &SignedBeaconBlock<T::EthSpec>,
     execution_bid: ExecutionPayloadBidRef<T::EthSpec>,
     ctx: &GossipVerificationContext<'_, T>,
@@ -234,11 +234,11 @@ fn load_parent_payload_gas_limit<T: BeaconChainTypes>(
         while let Some(block) = next_root.and_then(|root| fork_choice.get_block(&root)) {
             match block.execution_payload_block_hash {
                 None => {
-                    ancestor = Some((block.root, false));
+                    ancestor = Some((block.root, block.slot, false));
                     break;
                 }
                 Some(block_hash) if block_hash == parent_block_hash => {
-                    ancestor = Some((block.root, true));
+                    ancestor = Some((block.root, block.slot, true));
                     break;
                 }
                 Some(_) => next_root = block.parent_root,
@@ -248,11 +248,11 @@ fn load_parent_payload_gas_limit<T: BeaconChainTypes>(
     };
 
     match ancestor {
-        Some((block_root, true)) => Ok(ctx
+        Some((block_root, block_slot, true)) => Ok(ctx
             .store
-            .get_payload_envelope_summary(&block_root)?
+            .get_payload_envelope_summary(&block_root, block_slot)?
             .map(|summary| summary.payload_header.gas_limit)),
-        Some((block_root, false)) => {
+        Some((block_root, _, false)) => {
             Ok(ctx.store.get_blinded_block(&block_root)?.and_then(|block| {
                 block
                     .message()
@@ -269,7 +269,7 @@ fn load_parent_payload_gas_limit<T: BeaconChainTypes>(
 
 /// Spec: `payload.timestamp == compute_time_at_slot(state.genesis_time, block.slot)`.
 fn verify_payload_timestamp<T: BeaconChainTypes>(
-    envelope: &ExecutionPayloadEnvelope<T::EthSpec>,
+    envelope: &ExecutionPayloadEnvelopeRef<'_, T::EthSpec>,
     block_slot: Slot,
     ctx: &GossipVerificationContext<'_, T>,
 ) -> Result<(), EnvelopeError> {
@@ -292,7 +292,7 @@ fn verify_payload_timestamp<T: BeaconChainTypes>(
 
 /// Spec: the payload's withdrawals match `payload_expected_withdrawals` of the block's post-state.
 fn verify_payload_withdrawals<E: EthSpec>(
-    envelope: &ExecutionPayloadEnvelope<E>,
+    envelope: &ExecutionPayloadEnvelope<'_, E>,
     snapshot: &EnvelopeProcessingSnapshot<E>,
 ) -> Result<(), EnvelopeError> {
     let expected_withdrawals = snapshot.pre_state.payload_expected_withdrawals()?;

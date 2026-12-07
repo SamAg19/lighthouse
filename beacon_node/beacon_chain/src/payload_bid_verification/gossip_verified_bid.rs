@@ -19,7 +19,7 @@ use state_processing::signature_sets::{
 };
 use tracing::debug;
 use types::{
-    BeaconState, Builder, ChainSpec, EthSpec, ExecutionPayloadBidRef, ExecutionRequestsGloas,
+    BeaconState, Builder, ChainSpec, EthSpec, ExecutionPayloadBidRef, ExecutionRequestsRef,
     SignedExecutionPayloadBid, SignedProposerPreferences, Slot,
     consts::gloas::PAYLOAD_BUILDER_VERSION,
 };
@@ -237,7 +237,7 @@ pub(crate) fn parent_payload_exits_builder<T: BeaconChainTypes>(
     let builder = head_state.get_builder(bid.builder_index())?;
     // Only the execution requests are needed, and the summary survives payload body pruning.
     let parent_summary = store
-        .get_payload_envelope_summary(&bid.parent_block_root())
+        .get_payload_envelope_summary(&bid.parent_block_root(), parent_block.slot)
         .map_err(|e| {
             PayloadBidError::InternalError(format!("failed to load parent payload summary: {e:?}"))
         })?
@@ -247,17 +247,24 @@ pub(crate) fn parent_payload_exits_builder<T: BeaconChainTypes>(
 
     Ok(builder_exit_requested(
         builder,
-        &parent_summary.execution_requests,
+        parent_summary.execution_requests.to_ref(),
     ))
 }
 
+/// Returns `true` if `execution_requests` carries an exit request for `builder`. Requests from a
+/// fork without builder exit requests never do.
 pub(crate) fn builder_exit_requested<E: EthSpec>(
     builder: &Builder,
-    execution_requests: &ExecutionRequestsGloas<E>,
+    execution_requests: ExecutionRequestsRef<'_, E>,
 ) -> bool {
-    execution_requests.builder_exits.iter().any(|request| {
-        request.pubkey == builder.pubkey && request.source_address == builder.execution_address
-    })
+    execution_requests
+        .builder_exits()
+        .is_ok_and(|builder_exits| {
+            builder_exits.iter().any(|request| {
+                request.pubkey == builder.pubkey
+                    && request.source_address == builder.execution_address
+            })
+        })
 }
 
 /// Checks if `bid` is compatible with the head branch

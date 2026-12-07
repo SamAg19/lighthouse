@@ -1612,7 +1612,7 @@ where
         let parent_envelope = if parent_payload_status == PayloadStatus::Full {
             self.chain
                 .store
-                .get_payload_envelope_summary(&parent_root)
+                .get_payload_envelope_summary(&parent_root, state.latest_block_header().slot)
                 .expect("should load parent payload envelope summary")
                 .map(Arc::new)
         } else {
@@ -3560,7 +3560,7 @@ where
             return if let Ok(bid) = block.message().body().signed_execution_payload_bid() {
                 let envelope = self
                     .chain
-                    .get_payload_envelope(&block_root)
+                    .get_payload_envelope(&block_root, block.slot())
                     .unwrap()
                     .map(Arc::new)
                     .map(|envelope| {
@@ -3592,7 +3592,7 @@ where
             if let Ok(bid) = block.message().body().signed_execution_payload_bid() {
                 let envelope = self
                     .chain
-                    .get_payload_envelope(&block_root)
+                    .get_payload_envelope(&block_root, block.slot())
                     .unwrap()
                     .map(Arc::new)
                     .map(|envelope| {
@@ -3636,7 +3636,7 @@ where
                 .unwrap_or_default();
             let envelope = self
                 .chain
-                .get_payload_envelope(&block_root)
+                .get_payload_envelope(&block_root, block.slot())
                 .map_err(|e| BlockError::BeaconChainError(Box::new(e)))?
                 .map(Arc::new)
                 .map(|envelope| {

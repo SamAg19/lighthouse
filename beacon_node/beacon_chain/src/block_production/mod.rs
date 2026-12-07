@@ -265,7 +265,10 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
         let parent_envelope = if parent_payload_status == PayloadStatus::Full {
             let envelope = self
                 .store
-                .get_payload_envelope_summary(&re_org_parent_block)
+                .get_payload_envelope_summary(
+                    &re_org_parent_block,
+                    proposer_head.parent_node.slot(),
+                )
                 .ok()
                 .flatten()
                 .map(Arc::new)

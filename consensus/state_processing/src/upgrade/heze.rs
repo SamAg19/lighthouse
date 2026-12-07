@@ -1,3 +1,4 @@
+use milhouse::ProgressiveList;
 use ssz_types::BitVector;
 use std::mem;
 use types::{
@@ -112,6 +113,9 @@ pub fn upgrade_state_to_heze<E: EthSpec>(
         latest_block_hash: pre.latest_block_hash,
         payload_expected_withdrawals: mem::take(&mut pre.payload_expected_withdrawals),
         ptc_window: pre.ptc_window.clone(),
+        // Heze
+        validator_pq_registrations: ProgressiveList::default(),
+        builder_pq_registrations: ProgressiveList::default(),
         // Caches
         total_active_balance: pre.total_active_balance,
         progressive_balances_cache: mem::take(&mut pre.progressive_balances_cache),

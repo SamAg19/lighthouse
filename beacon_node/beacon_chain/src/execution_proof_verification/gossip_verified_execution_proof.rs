@@ -145,7 +145,7 @@ impl GossipVerifiedExecutionProof {
         let execution_proof = ctx
             .chain
             .spawn_blocking_handle(
-                move || get_execution_proof(&chain, &signed_proof.message, block_root),
+                move || get_execution_proof(&chain, &signed_proof.message, block_root, block_slot),
                 "get_execution_proof",
             )
             .await
@@ -235,10 +235,11 @@ fn get_execution_proof<T: BeaconChainTypes>(
     chain: &BeaconChain<T>,
     proof_envelope: &ExecutionProofEnvelope,
     block_root: Hash256,
+    block_slot: Slot,
 ) -> Result<ExecutionProof, Error> {
     let payload_envelope = chain
         .store
-        .get_signed_payload_envelope(&block_root)
+        .get_signed_payload_envelope(&block_root, block_slot)
         .map_err(|e| Error::BeaconChainError(Box::new(e.into())))?
         .ok_or(Error::PayloadUnavailable {
             beacon_block_root: block_root,
@@ -262,10 +263,10 @@ fn get_execution_proof<T: BeaconChainTypes>(
     .map_err(|e| Error::BeaconChainError(Box::new(BeaconChainError::SszTypesError(e))))?;
 
     let new_payload_request = NewPayloadRequest::<T::EthSpec> {
-        execution_payload: payload_envelope.payload,
+        execution_payload: payload_envelope.payload(),
         versioned_hashes,
         parent_beacon_block_root: payload_envelope.parent_beacon_block_root,
-        execution_requests: payload_envelope.execution_requests,
+        execution_requests: payload_envelope.execution_requests(),
     };
 
     Ok(ExecutionProof {
