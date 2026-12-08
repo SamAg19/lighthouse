@@ -3355,6 +3355,58 @@ impl<E: EthSpec> BeaconState<E> {
         }
     }
 
+    // ******* Heze mutators *******
+
+    /// [New in Heze:EIP8483]
+    /// Remove the PQ registration of the validator at `validator_index`
+    pub fn remove_validator_pq_registration(
+        &mut self,
+        validator_index: u64,
+    ) -> Result<(), BeaconStateError> {
+        let registrations = self.validator_pq_registrations_mut()?;
+
+        // Skip rebuilding the list if validator is not present in the list.
+        if !registrations
+            .iter()
+            .any(|registration| registration.validator_index == validator_index)
+        {
+            return Ok(());
+        }
+
+        *registrations = ProgressiveList::try_from_iter(
+            registrations
+                .iter()
+                .filter(|registration| registration.validator_index != validator_index)
+                .cloned(),
+        )?;
+        Ok(())
+    }
+
+    /// [New in Heze:EIP8483]
+    /// Remove the PQ registration of the builder with `builder_pubkey`
+    pub fn remove_builder_pq_registration(
+        &mut self,
+        builder_pubkey: &PublicKeyBytes,
+    ) -> Result<(), BeaconStateError> {
+        let registrations = self.builder_pq_registrations_mut()?;
+
+        // Skip rebuilding the list if builder is not present in the list.
+        if !registrations
+            .iter()
+            .any(|registration| registration.builder_pubkey == *builder_pubkey)
+        {
+            return Ok(());
+        }
+
+        *registrations = ProgressiveList::try_from_iter(
+            registrations
+                .iter()
+                .filter(|registration| registration.builder_pubkey != *builder_pubkey)
+                .cloned(),
+        )?;
+        Ok(())
+    }
+
     pub fn rebase_on(&mut self, base: &Self, spec: &ChainSpec) -> Result<(), BeaconStateError> {
         // Required for macros (which use type-hints internally).
 

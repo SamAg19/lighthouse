@@ -9,8 +9,8 @@ use tracing::debug;
 use tree_hash::TreeHash;
 use types::{
     ChainSpec, EthSpec, ExecPayload, ExecutionBlockHash, ExecutionPayloadBid,
-    ExecutionPayloadEnvelopeRef, Hash256, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Slot,
-    consts::gloas::BUILDER_INDEX_SELF_BUILD,
+    ExecutionPayloadEnvelopeRef, ExecutionRequestsRef, Hash256, SignedBeaconBlock,
+    SignedExecutionPayloadEnvelope, Slot, consts::gloas::BUILDER_INDEX_SELF_BUILD,
 };
 
 use crate::payload_envelope_verification::observed_payload_envelopes::ObservedPayloadEnvelopes;
@@ -147,6 +147,26 @@ pub(crate) fn verify_envelope_consistency<E: EthSpec>(
             length: builder_exit_requests.len(),
             max: E::max_builder_exit_requests_per_payload(),
         });
+    }
+
+    if let ExecutionRequestsRef::Heze(heze_requests) = requests {
+        let validator_pq_requests = &heze_requests.validator_pq_registrations;
+        if validator_pq_requests.len() > E::max_validator_pq_registration_requests_per_payload() {
+            return Err(EnvelopeError::OperationListTooLong {
+                kind: "validator_pq_registration_requests",
+                length: validator_pq_requests.len(),
+                max: E::max_validator_pq_registration_requests_per_payload(),
+            });
+        }
+
+        let builder_pq_requests = &heze_requests.builder_pq_registrations;
+        if builder_pq_requests.len() > E::max_builder_pq_registration_requests_per_payload() {
+            return Err(EnvelopeError::OperationListTooLong {
+                kind: "builder_pq_registration_requests",
+                length: builder_pq_requests.len(),
+                max: E::max_builder_pq_registration_requests_per_payload(),
+            });
+        }
     }
 
     let withdrawals = payload.withdrawals_progressive()?;

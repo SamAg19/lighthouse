@@ -238,6 +238,9 @@ pub fn process_epoch_single_pass<E: EthSpec>(
         None
     };
     let effective_balances_ctxt = &EffectiveBalancesContext::new(spec)?;
+    // [New in Heze:EIP8483] Validators exited by registry updates, whose PQ registrations are
+    // removed after the loop.
+    let mut exited_validators = vec![];
 
     // Iterate over the validators and related fields in one pass.
     let mut validators_iter = validators.iter_cow();
@@ -319,6 +322,7 @@ pub fn process_epoch_single_pass<E: EthSpec>(
                 state_ctxt,
                 earliest_exit_epoch.as_mut(),
                 exit_balance_to_consume.as_mut(),
+                &mut exited_validators,
                 spec,
             )?;
         }
@@ -370,6 +374,13 @@ pub fn process_epoch_single_pass<E: EthSpec>(
         if let Ok(exit_balance_to_consume_state) = state.exit_balance_to_consume_mut() {
             *exit_balance_to_consume_state =
                 exit_balance_to_consume.ok_or(Error::MissingExitBalanceToConsume)?;
+        }
+    }
+
+    // [New in Heze:EIP8483]
+    if fork_name.heze_enabled() {
+        for validator_index in exited_validators {
+            state.remove_validator_pq_registration(validator_index)?;
         }
     }
 
@@ -805,6 +816,7 @@ fn process_single_registry_update(
     state_ctxt: &StateContext,
     earliest_exit_epoch: Option<&mut Epoch>,
     exit_balance_to_consume: Option<&mut u64>,
+    exited_validators: &mut Vec<u64>,
     spec: &ChainSpec,
 ) -> Result<(), Error> {
     if !state_ctxt.fork_name.electra_enabled() {
@@ -817,20 +829,24 @@ fn process_single_registry_update(
             activation_queue,
             next_epoch_activation_queue,
             state_ctxt,
+            exited_validators,
             spec,
         )
     } else {
         process_single_registry_update_post_electra(
             validator,
+            validator_info.index as u64,
             exit_cache,
             state_ctxt,
             earliest_exit_epoch.ok_or(Error::MissingEarliestExitEpoch)?,
             exit_balance_to_consume.ok_or(Error::MissingExitBalanceToConsume)?,
+            exited_validators,
             spec,
         )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_single_registry_update_pre_electra(
     validator: &mut Cow<Validator>,
     validator_info: &ValidatorInfo,
@@ -838,6 +854,7 @@ fn process_single_registry_update_pre_electra(
     activation_queue: &BTreeSet<usize>,
     next_epoch_activation_queue: &mut ActivationQueue,
     state_ctxt: &StateContext,
+    exited_validators: &mut Vec<u64>,
     spec: &ChainSpec,
 ) -> Result<(), Error> {
     let current_epoch = state_ctxt.current_epoch;
@@ -848,7 +865,16 @@ fn process_single_registry_update_pre_electra(
 
     if validator.is_active_at(current_epoch) && validator.effective_balance <= spec.ejection_balance
     {
-        initiate_validator_exit(validator, exit_cache, state_ctxt, None, None, spec)?;
+        initiate_validator_exit(
+            validator,
+            validator_info.index as u64,
+            exit_cache,
+            state_ctxt,
+            None,
+            None,
+            exited_validators,
+            spec,
+        )?;
     }
 
     if activation_queue.contains(&validator_info.index) {
@@ -867,12 +893,15 @@ fn process_single_registry_update_pre_electra(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_single_registry_update_post_electra(
     validator: &mut Cow<Validator>,
+    validator_index: u64,
     exit_cache: &mut ExitCache,
     state_ctxt: &StateContext,
     earliest_exit_epoch: &mut Epoch,
     exit_balance_to_consume: &mut u64,
+    exited_validators: &mut Vec<u64>,
     spec: &ChainSpec,
 ) -> Result<(), Error> {
     let current_epoch = state_ctxt.current_epoch;
@@ -885,10 +914,12 @@ fn process_single_registry_update_post_electra(
     {
         initiate_validator_exit(
             validator,
+            validator_index,
             exit_cache,
             state_ctxt,
             Some(earliest_exit_epoch),
             Some(exit_balance_to_consume),
+            exited_validators,
             spec,
         )?;
     }
@@ -904,12 +935,15 @@ fn process_single_registry_update_post_electra(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn initiate_validator_exit(
     validator: &mut Cow<Validator>,
+    validator_index: u64,
     exit_cache: &mut ExitCache,
     state_ctxt: &StateContext,
     earliest_exit_epoch: Option<&mut Epoch>,
     exit_balance_to_consume: Option<&mut u64>,
+    exited_validators: &mut Vec<u64>,
     spec: &ChainSpec,
 ) -> Result<(), Error> {
     // Return if the validator already initiated exit
@@ -945,6 +979,12 @@ fn initiate_validator_exit(
         exit_queue_epoch.safe_add(spec.min_validator_withdrawability_delay)?;
 
     exit_cache.record_validator_exit(exit_queue_epoch)?;
+
+    // [New in Heze:EIP8483] The state is borrowed during the single pass, so the validator's PQ
+    // registration is removed after the loop.
+    if state_ctxt.fork_name.heze_enabled() {
+        exited_validators.push(validator_index);
+    }
     Ok(())
 }
 

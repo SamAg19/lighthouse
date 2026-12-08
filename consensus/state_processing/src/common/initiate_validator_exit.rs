@@ -45,5 +45,10 @@ pub fn initiate_validator_exit<E: EthSpec>(
         .exit_cache_mut()
         .record_validator_exit(exit_queue_epoch)?;
 
+    // [New in Heze:EIP8483]
+    if state.fork_name_unchecked().heze_enabled() {
+        state.remove_validator_pq_registration(index as u64)?;
+    }
+
     Ok(())
 }
