@@ -621,6 +621,12 @@ fn initiate_builder_exit<E: EthSpec>(
     // Set builder exit epoch
     builder.withdrawable_epoch = current_epoch.safe_add(spec.min_builder_withdrawability_delay)?;
 
+    // [New in Heze:EIP8483]
+    let builder_pubkey = builder.pubkey;
+    if state.fork_name_unchecked().heze_enabled() {
+        state.remove_builder_pq_registration(&builder_pubkey)?;
+    }
+
     Ok(())
 }
 
@@ -1188,6 +1194,158 @@ pub fn process_consolidation_request<E: EthSpec>(
         .push(PendingConsolidation {
             source_index: source_index as u64,
             target_index: target_index as u64,
+        })?;
+
+    // [New in Heze:EIP8483]
+    if state.fork_name_unchecked().heze_enabled() {
+        state.remove_validator_pq_registration(source_index as u64)?;
+    }
+
+    Ok(())
+}
+
+pub fn process_validator_pq_registration_requests<E: EthSpec>(
+    state: &mut BeaconState<E>,
+    validator_pq_registration_requests: &[PqRegistrationRequest],
+    spec: &ChainSpec,
+) -> Result<(), BlockProcessingError> {
+    for request in validator_pq_registration_requests {
+        process_validator_pq_registration_request(state, request, spec)?;
+    }
+
+    Ok(())
+}
+
+fn process_validator_pq_registration_request<E: EthSpec>(
+    state: &mut BeaconState<E>,
+    request: &PqRegistrationRequest,
+    spec: &ChainSpec,
+) -> Result<(), BlockProcessingError> {
+    let Some(validator_index) = state.get_validator_index(&request.validator_pubkey)? else {
+        return Ok(());
+    };
+    let validator = state.get_validator(validator_index)?;
+
+    // Verify the validator has not initiated an exit
+    if validator.exit_epoch != spec.far_future_epoch {
+        return Ok(());
+    }
+
+    // Verify the validator has compounding withdrawal credentials
+    if !validator.has_compounding_withdrawal_credential(spec) {
+        return Ok(());
+    }
+
+    // Verify the request comes from the validator's withdrawal address
+    if validator.get_execution_withdrawal_address(spec) != Some(request.source_address) {
+        return Ok(());
+    }
+
+    let validator_index = validator_index as u64;
+    let registrations = state.validator_pq_registrations()?;
+
+    // Verify the first 32 bytes of the PQ data are not registered by another validator
+    if registrations.iter().any(|registration| {
+        registration.validator_index != validator_index
+            && registration.pq_data.first_chunk::<32>() == request.pq_data.first_chunk::<32>()
+    }) {
+        return Ok(());
+    }
+
+    // Overwrite an existing registration for this validator
+    let own_position = registrations
+        .iter()
+        .position(|registration| registration.validator_index == validator_index);
+    if let Some(position) = own_position {
+        let registrations = state.validator_pq_registrations_mut()?;
+        let len = registrations.len();
+        registrations
+            .get_mut(position)
+            .ok_or(milhouse::Error::OutOfBoundsUpdate {
+                index: position,
+                len,
+            })?
+            .pq_data = request.pq_data;
+        return Ok(());
+    }
+
+    state
+        .validator_pq_registrations_mut()?
+        .push(PqRegistration {
+            validator_index,
+            pq_data: request.pq_data,
+        })?;
+
+    Ok(())
+}
+
+pub fn process_builder_pq_registration_requests<E: EthSpec>(
+    state: &mut BeaconState<E>,
+    builder_pq_registration_requests: &[BuilderPqRegistrationRequest],
+    spec: &ChainSpec,
+) -> Result<(), BlockProcessingError> {
+    for request in builder_pq_registration_requests {
+        process_builder_pq_registration_request(state, request, spec)?;
+    }
+
+    Ok(())
+}
+
+fn process_builder_pq_registration_request<E: EthSpec>(
+    state: &mut BeaconState<E>,
+    request: &BuilderPqRegistrationRequest,
+    spec: &ChainSpec,
+) -> Result<(), BlockProcessingError> {
+    let Some(builder) = state
+        .builders()?
+        .iter()
+        .find(|builder| builder.pubkey == request.builder_pubkey)
+    else {
+        return Ok(());
+    };
+
+    // Verify the builder has not initiated an exit
+    if builder.withdrawable_epoch != spec.far_future_epoch {
+        return Ok(());
+    }
+
+    // Verify the request comes from the builder's execution address
+    if builder.execution_address != request.source_address {
+        return Ok(());
+    }
+
+    let registrations = state.builder_pq_registrations()?;
+
+    // Verify the PQ data is not already registered
+    if registrations
+        .iter()
+        .any(|registration| registration.pq_data == request.pq_data)
+    {
+        return Ok(());
+    }
+
+    // Overwrite an existing registration for this builder
+    let own_position = registrations
+        .iter()
+        .position(|registration| registration.builder_pubkey == request.builder_pubkey);
+    if let Some(position) = own_position {
+        let registrations = state.builder_pq_registrations_mut()?;
+        let len = registrations.len();
+        registrations
+            .get_mut(position)
+            .ok_or(milhouse::Error::OutOfBoundsUpdate {
+                index: position,
+                len,
+            })?
+            .pq_data = request.pq_data;
+        return Ok(());
+    }
+
+    state
+        .builder_pq_registrations_mut()?
+        .push(BuilderPqRegistration {
+            builder_pubkey: request.builder_pubkey,
+            pq_data: request.pq_data,
         })?;
 
     Ok(())

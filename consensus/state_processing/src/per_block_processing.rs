@@ -687,6 +687,20 @@ pub fn apply_parent_execution_payload<E: EthSpec>(
     )?;
     process_operations::process_builder_exit_requests(state, requests.builder_exits()?, spec)?;
 
+    // [New in Heze:EIP8483]
+    if let ExecutionRequestsRef::Heze(heze_requests) = requests {
+        process_operations::process_validator_pq_registration_requests(
+            state,
+            &heze_requests.validator_pq_registrations,
+            spec,
+        )?;
+        process_operations::process_builder_pq_registration_requests(
+            state,
+            &heze_requests.builder_pq_registrations,
+            spec,
+        )?;
+    }
+
     // Update execution payload availability for the parent slot
     let availability_index = parent_slot
         .as_usize()
