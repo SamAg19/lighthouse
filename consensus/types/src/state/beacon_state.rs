@@ -23,8 +23,7 @@ use tree_hash_derive::TreeHash;
 use typenum::Unsigned;
 
 use crate::{
-    ExecutionBlockHash, ExecutionPayloadBidGloas, ExecutionPayloadBidHeze, ExecutionPayloadBidRef,
-    ExecutionPayloadBidRefMut, Withdrawal,
+    BuilderPqRegistration, ExecutionBlockHash, ExecutionPayloadBid, Withdrawal,
     attestation::{
         AttestationData, AttestationDuty, BeaconCommittee, Checkpoint, CommitteeIndex, PTC,
         ParticipationFlags, PendingAttestation,
@@ -37,7 +36,7 @@ use crate::{
     execution::{
         Eth1Data, ExecutionPayloadHeaderBellatrix, ExecutionPayloadHeaderCapella,
         ExecutionPayloadHeaderDeneb, ExecutionPayloadHeaderElectra, ExecutionPayloadHeaderFulu,
-        ExecutionPayloadHeaderRef, ExecutionPayloadHeaderRefMut, InclusionListCommittee,
+        ExecutionPayloadHeaderRef, ExecutionPayloadHeaderRefMut,
     },
     fork::{Fork, ForkName, ForkVersionDecode, InconsistentFork, map_fork_name},
     light_client::consts::{
@@ -46,6 +45,7 @@ use crate::{
         FINALIZED_ROOT_INDEX, FINALIZED_ROOT_INDEX_ELECTRA, NEXT_SYNC_COMMITTEE_FIELD_INDEX,
         NEXT_SYNC_COMMITTEE_INDEX, NEXT_SYNC_COMMITTEE_INDEX_ELECTRA,
     },
+    pq_registration::PqRegistration,
     state::{
         BlockRootsIter, CommitteeCache, EpochCache, EpochCacheError, ExitCache, HistoricalBatch,
         HistoricalSummary, ProgressiveBalancesCache, PubkeyCache, SlashingsCache,
@@ -131,9 +131,6 @@ pub enum BeaconStateError {
     NoCommittee {
         slot: Slot,
         index: CommitteeIndex,
-    },
-    NoInclusionListCommittee {
-        slot: Slot,
     },
     ZeroSlotsPerEpoch,
     PubkeyCacheInconsistent,
@@ -465,7 +462,7 @@ impl From<BeaconStateHash> for Hash256 {
                 struct_behaviour = "progressive_container",
                 active_fields(
                     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+                    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
                 )
             )
         )
@@ -786,19 +783,9 @@ where
     pub builder_pending_withdrawals: ProgressiveList<BuilderPendingWithdrawal>,
 
     #[cfg_attr(feature = "arbitrary", arbitrary(default))]
-    #[superstruct(
-        only(Gloas),
-        partial_getter(rename = "latest_execution_payload_bid_gloas")
-    )]
+    #[superstruct(only(Gloas, Heze))]
     #[metastruct(exclude_from(tree_lists))]
-    pub latest_execution_payload_bid: ExecutionPayloadBidGloas<E>,
-    #[cfg_attr(feature = "arbitrary", arbitrary(default))]
-    #[superstruct(
-        only(Heze),
-        partial_getter(rename = "latest_execution_payload_bid_heze")
-    )]
-    #[metastruct(exclude_from(tree_lists))]
-    pub latest_execution_payload_bid: ExecutionPayloadBidHeze<E>,
+    pub latest_execution_payload_bid: ExecutionPayloadBid<E>,
 
     #[compare_fields(as_iter)]
     #[cfg_attr(feature = "arbitrary", arbitrary(default))]
@@ -809,6 +796,16 @@ where
     #[cfg_attr(feature = "arbitrary", arbitrary(default))]
     #[superstruct(only(Gloas, Heze))]
     pub ptc_window: Vector<FixedVector<u64, E::PTCSize>, E::PtcWindowLength>,
+
+    #[compare_fields(as_iter)]
+    #[cfg_attr(feature = "arbitrary", arbitrary(default))]
+    #[superstruct(only(Heze))]
+    pub validator_pq_registrations: ProgressiveList<PqRegistration>,
+
+    #[compare_fields(as_iter)]
+    #[cfg_attr(feature = "arbitrary", arbitrary(default))]
+    #[superstruct(only(Heze))]
+    pub builder_pq_registrations: ProgressiveList<BuilderPqRegistration>,
 
     // Caching (not in the spec)
     #[serde(skip_serializing, skip_deserializing)]
@@ -1230,20 +1227,6 @@ impl<E: EthSpec> BeaconState<E> {
         cache.get_beacon_committees_at_slot(slot)
     }
 
-    /// Get the inclusion list committee for the given `slot`. [New in Heze:EIP7805]
-    ///
-    /// Utilises the committee cache.
-    pub fn get_inclusion_list_committee(
-        &self,
-        slot: Slot,
-    ) -> Result<InclusionListCommittee<E>, BeaconStateError> {
-        let cache = self.committee_cache_at_slot(slot)?;
-        let committee =
-            cache.get_inclusion_list_committee_at_slot(slot, E::inclusion_list_committee_size())?;
-        let committee: Vec<u64> = committee.into_iter().map(|index| index as u64).collect();
-        Ok(FixedVector::new(committee)?)
-    }
-
     /// Get all of the Beacon committees at a given relative epoch.
     ///
     /// Utilises the committee cache.
@@ -1566,47 +1549,6 @@ impl<E: EthSpec> BeaconState<E> {
             // TODO(EIP-7732): investigate calling functions
             BeaconState::Gloas(_) => Err(BeaconStateError::IncorrectStateVariant),
             BeaconState::Heze(_) => Err(BeaconStateError::IncorrectStateVariant),
-        }
-    }
-
-    /// Convenience accessor for `latest_execution_payload_bid` as an `ExecutionPayloadBidRef`.
-    pub fn latest_execution_payload_bid(
-        &self,
-    ) -> Result<ExecutionPayloadBidRef<'_, E>, BeaconStateError> {
-        match self {
-            BeaconState::Base(_)
-            | BeaconState::Altair(_)
-            | BeaconState::Bellatrix(_)
-            | BeaconState::Capella(_)
-            | BeaconState::Deneb(_)
-            | BeaconState::Electra(_)
-            | BeaconState::Fulu(_) => Err(BeaconStateError::IncorrectStateVariant),
-            BeaconState::Gloas(state) => Ok(ExecutionPayloadBidRef::Gloas(
-                &state.latest_execution_payload_bid,
-            )),
-            BeaconState::Heze(state) => Ok(ExecutionPayloadBidRef::Heze(
-                &state.latest_execution_payload_bid,
-            )),
-        }
-    }
-
-    pub fn latest_execution_payload_bid_mut(
-        &mut self,
-    ) -> Result<ExecutionPayloadBidRefMut<'_, E>, BeaconStateError> {
-        match self {
-            BeaconState::Base(_)
-            | BeaconState::Altair(_)
-            | BeaconState::Bellatrix(_)
-            | BeaconState::Capella(_)
-            | BeaconState::Deneb(_)
-            | BeaconState::Electra(_)
-            | BeaconState::Fulu(_) => Err(BeaconStateError::IncorrectStateVariant),
-            BeaconState::Gloas(state) => Ok(ExecutionPayloadBidRefMut::Gloas(
-                &mut state.latest_execution_payload_bid,
-            )),
-            BeaconState::Heze(state) => Ok(ExecutionPayloadBidRefMut::Heze(
-                &mut state.latest_execution_payload_bid,
-            )),
         }
     }
 

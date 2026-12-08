@@ -44,6 +44,7 @@ pub use exit::*;
 pub use fork::*;
 pub use kzg_ext::*;
 pub use light_client::*;
+pub use pq_registration::*;
 pub use slashing::*;
 pub use state::*;
 pub use sync_committee::*;

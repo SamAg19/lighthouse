@@ -915,14 +915,6 @@ pub struct PtcDuty {
     pub slot: Slot,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct InclusionListDuty {
-    pub pubkey: PublicKeyBytes,
-    #[serde(with = "serde_utils::quoted_u64")]
-    pub validator_index: u64,
-    pub slot: Slot,
-}
-
 #[derive(Clone, Deserialize)]
 pub struct ValidatorBlocksQuery {
     pub randao_reveal: SignatureBytes,
@@ -1329,7 +1321,6 @@ pub type VersionedSseExecutionPayloadBid<E> = ForkVersionedResponse<SignedExecut
 pub type VersionedSseProposerPreferences = ForkVersionedResponse<SignedProposerPreferences>;
 pub type VersionedSsePayloadAttestationMessage = ForkVersionedResponse<PayloadAttestationMessage>;
 pub type VersionedSseHeadV2 = ForkVersionedResponse<SseHeadV2>;
-pub type VersionedSseInclusionList = ForkVersionedResponse<SignedInclusionList>;
 
 impl<'de> ContextDeserialize<'de, ForkName> for SsePayloadAttributes {
     fn context_deserialize<D>(deserializer: D, context: ForkName) -> Result<Self, D::Error>
@@ -1419,7 +1410,6 @@ pub enum EventKind<E: EthSpec> {
     ProposerPreferences(Box<VersionedSseProposerPreferences>),
     PayloadAttestationMessage(Box<VersionedSsePayloadAttestationMessage>),
     FastConfirmation(SseFastConfirmation),
-    InclusionList(Box<VersionedSseInclusionList>),
 }
 
 impl<E: EthSpec> EventKind<E> {
@@ -1450,7 +1440,6 @@ impl<E: EthSpec> EventKind<E> {
             EventKind::ProposerPreferences(_) => "proposer_preferences",
             EventKind::PayloadAttestationMessage(_) => "payload_attestation_message",
             EventKind::FastConfirmation(_) => "fast_confirmation",
-            EventKind::InclusionList(_) => "inclusion_list",
         }
     }
 
@@ -1585,11 +1574,6 @@ impl<E: EthSpec> EventKind<E> {
                     ServerError::InvalidServerSentEvent(format!("Fast Confirmation: {:?}", e))
                 })?,
             )),
-            "inclusion_list" => Ok(EventKind::InclusionList(Box::new(
-                serde_json::from_str(data).map_err(|e| {
-                    ServerError::InvalidServerSentEvent(format!("Inclusion List: {:?}", e))
-                })?,
-            ))),
             _ => Err(ServerError::InvalidServerSentEvent(
                 "Could not parse event tag".to_string(),
             )),
@@ -1632,7 +1616,6 @@ pub enum EventTopic {
     ProposerPreferences,
     PayloadAttestationMessage,
     FastConfirmation,
-    InclusionList,
 }
 
 impl FromStr for EventTopic {
@@ -1665,7 +1648,6 @@ impl FromStr for EventTopic {
             "proposer_preferences" => Ok(EventTopic::ProposerPreferences),
             "payload_attestation_message" => Ok(EventTopic::PayloadAttestationMessage),
             "fast_confirmation" => Ok(EventTopic::FastConfirmation),
-            "inclusion_list" => Ok(EventTopic::InclusionList),
             _ => Err("event topic cannot be parsed.".to_string()),
         }
     }
@@ -1703,7 +1685,6 @@ impl fmt::Display for EventTopic {
                 write!(f, "payload_attestation_message")
             }
             EventTopic::FastConfirmation => write!(f, "fast_confirmation"),
-            EventTopic::InclusionList => write!(f, "inclusion_list"),
         }
     }
 }
@@ -2080,7 +2061,7 @@ impl<'de, E: EthSpec> ContextDeserialize<'de, ForkName> for BlockAndEnvelope<E> 
         #[serde(bound = "E: EthSpec")]
         struct Helper<E: EthSpec> {
             block: serde_json::Value,
-            execution_payload_envelope: ExecutionPayloadEnvelope<E>,
+            execution_payload_envelope: serde_json::Value,
             kzg_proofs: KzgProofs<E>,
             #[serde(with = "ssz_types::serde_utils::list_of_hex_fixed_vec")]
             blobs: BlobsList<E>,
@@ -2089,10 +2070,15 @@ impl<'de, E: EthSpec> ContextDeserialize<'de, ForkName> for BlockAndEnvelope<E> 
 
         let block = BeaconBlock::context_deserialize(helper.block, context)
             .map_err(serde::de::Error::custom)?;
+        let execution_payload_envelope = ExecutionPayloadEnvelope::context_deserialize(
+            helper.execution_payload_envelope,
+            context,
+        )
+        .map_err(serde::de::Error::custom)?;
 
         Ok(Self {
             block,
-            execution_payload_envelope: helper.execution_payload_envelope,
+            execution_payload_envelope,
             kzg_proofs: helper.kzg_proofs,
             blobs: helper.blobs,
         })
@@ -2105,14 +2091,16 @@ impl<E: EthSpec> BlockAndEnvelope<E> {
         let mut builder = ssz::SszDecoderBuilder::new(bytes);
 
         builder.register_anonymous_variable_length_item()?;
-        builder.register_type::<ExecutionPayloadEnvelope<E>>()?;
+        builder.register_anonymous_variable_length_item()?;
         builder.register_type::<KzgProofs<E>>()?;
         builder.register_type::<BlobsList<E>>()?;
 
         let mut decoder = builder.build()?;
         let block = decoder
             .decode_next_with(|bytes| BeaconBlock::from_ssz_bytes_for_fork(bytes, fork_name))?;
-        let execution_payload_envelope = decoder.decode_next()?;
+        let execution_payload_envelope = decoder.decode_next_with(|bytes| {
+            ExecutionPayloadEnvelope::from_ssz_bytes_by_fork(bytes, fork_name)
+        })?;
         let kzg_proofs = decoder.decode_next()?;
         let blobs = decoder.decode_next()?;
 
@@ -2154,13 +2142,69 @@ impl<E: EthSpec> ProduceBlockV4Response<E> {
 /// A signed execution payload envelope bundled with blobs and KZG proofs for stateless
 /// publishing via `POST beacon/execution_payload_envelopes`, used when the receiving beacon node
 /// does not have the blobs cached.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Serialize, Encode)]
 #[serde(bound = "E: EthSpec")]
 pub struct SignedExecutionPayloadEnvelopeContents<E: EthSpec> {
     pub signed_execution_payload_envelope: SignedExecutionPayloadEnvelope<E>,
     pub kzg_proofs: KzgProofs<E>,
     #[serde(with = "ssz_types::serde_utils::list_of_hex_fixed_vec")]
     pub blobs: BlobsList<E>,
+}
+
+impl<E: EthSpec> ForkVersionDecode for SignedExecutionPayloadEnvelopeContents<E> {
+    /// SSZ decode with the fork of the signed envelope, which has no fork marker.
+    fn from_ssz_bytes_by_fork(bytes: &[u8], fork_name: ForkName) -> Result<Self, DecodeError> {
+        let mut builder = ssz::SszDecoderBuilder::new(bytes);
+
+        builder.register_anonymous_variable_length_item()?;
+        builder.register_type::<KzgProofs<E>>()?;
+        builder.register_type::<BlobsList<E>>()?;
+
+        let mut decoder = builder.build()?;
+        let signed_execution_payload_envelope = decoder.decode_next_with(|bytes| {
+            SignedExecutionPayloadEnvelope::from_ssz_bytes_by_fork(bytes, fork_name)
+        })?;
+        let kzg_proofs = decoder.decode_next()?;
+        let blobs = decoder.decode_next()?;
+
+        Ok(Self {
+            signed_execution_payload_envelope,
+            kzg_proofs,
+            blobs,
+        })
+    }
+}
+
+impl<'de, E: EthSpec> ContextDeserialize<'de, ForkName>
+    for SignedExecutionPayloadEnvelopeContents<E>
+{
+    fn context_deserialize<D>(deserializer: D, context: ForkName) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(bound = "E: EthSpec")]
+        struct Helper<E: EthSpec> {
+            signed_execution_payload_envelope: serde_json::Value,
+            kzg_proofs: KzgProofs<E>,
+            #[serde(with = "ssz_types::serde_utils::list_of_hex_fixed_vec")]
+            blobs: BlobsList<E>,
+        }
+        let helper = Helper::<E>::deserialize(deserializer).map_err(serde::de::Error::custom)?;
+
+        let signed_execution_payload_envelope =
+            SignedExecutionPayloadEnvelope::context_deserialize(
+                helper.signed_execution_payload_envelope,
+                context,
+            )
+            .map_err(serde::de::Error::custom)?;
+
+        Ok(Self {
+            signed_execution_payload_envelope,
+            kzg_proofs: helper.kzg_proofs,
+            blobs: helper.blobs,
+        })
+    }
 }
 
 impl<E: EthSpec> FullBlockContents<E> {

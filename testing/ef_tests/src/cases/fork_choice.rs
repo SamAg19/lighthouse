@@ -40,9 +40,9 @@ use std::time::Duration;
 use types::{
     Attestation, AttestationRef, AttesterSlashing, AttesterSlashingRef, BeaconBlock, BeaconState,
     BlobSidecar, BlobsList, BlockImportSource, Checkpoint, DataColumnSidecar,
-    DataColumnSidecarList, DataColumnSubnetId, ExecutionBlockHash, Hash256, IndexedAttestation,
-    IndexedPayloadAttestation, KzgProof, PayloadAttestationMessage, ProposerPreparationData,
-    SignedBeaconBlock, SignedExecutionPayloadEnvelope, Slot, Uint256,
+    DataColumnSidecarList, DataColumnSubnetId, ExecutionBlockHash, ForkVersionDecode, Hash256,
+    IndexedAttestation, IndexedPayloadAttestation, KzgProof, PayloadAttestationMessage,
+    ProposerPreparationData, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Slot, Uint256,
 };
 
 // When set to true, cache any states fetched from the db.
@@ -129,7 +129,6 @@ impl From<PayloadStatus> for PayloadStatusV1 {
             status: status.status.into(),
             latest_valid_hash: status.latest_valid_hash,
             validation_error: status.validation_error,
-            inclusion_list_satisfied: None,
         }
     }
 }
@@ -381,8 +380,12 @@ impl<E: EthSpec> LoadCase for ForkChoiceTest<E> {
                     execution_payload,
                     valid,
                 } => {
-                    let envelope =
-                        ssz_decode_file(&path.join(format!("{execution_payload}.ssz_snappy")))?;
+                    let envelope = ssz_decode_file_with(
+                        &path.join(format!("{execution_payload}.ssz_snappy")),
+                        |bytes| {
+                            SignedExecutionPayloadEnvelope::from_ssz_bytes_by_fork(bytes, fork_name)
+                        },
+                    )?;
                     Ok(Step::OnExecutionPayload {
                         execution_payload: envelope,
                         valid,
@@ -1275,8 +1278,8 @@ impl<E: EthSpec> Tester<E> {
         signed_envelope: &SignedExecutionPayloadEnvelope<E>,
         valid: bool,
     ) -> Result<(), Error> {
-        let block_root = signed_envelope.message.beacon_block_root;
-        let block_hash = signed_envelope.message.payload.block_hash;
+        let block_root = signed_envelope.beacon_block_root();
+        let block_hash = signed_envelope.block_hash();
         let store = &self.harness.chain.store;
         let spec = &self.harness.chain.spec;
 
@@ -1291,7 +1294,6 @@ impl<E: EthSpec> Tester<E> {
                     status: JsonPayloadStatusV1Status::Valid.into(),
                     latest_valid_hash: Some(block_hash),
                     validation_error: None,
-                    inclusion_list_satisfied: None,
                 },
             );
         }

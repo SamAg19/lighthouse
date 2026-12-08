@@ -21,9 +21,11 @@
 
 use sensitive_url::SensitiveUrl;
 use std::sync::Arc;
+use superstruct::superstruct;
 use types::{
-    EthSpec, ExecutionPayloadGloas, ExecutionRequestsGloas, SignedExecutionPayloadBid, Slot,
-    Uint256,
+    EthSpec, ExecutionPayloadGloas, ExecutionPayloadHeze, ExecutionPayloadRef,
+    ExecutionRequestsGloas, ExecutionRequestsHeze, ExecutionRequestsRef, SignedExecutionPayloadBid,
+    Slot, Uint256,
 };
 
 const GWEI_TO_WEI: u64 = 1_000_000_000;
@@ -39,14 +41,41 @@ fn gwei_to_wei(gwei: u64) -> Uint256 {
 /// Data needed to construct an `ExecutionPayloadEnvelope`, carried by the local candidate and
 /// materialized only if it wins.
 ///
-/// Fork-coupling seam: `payload`/`execution_requests` are concrete Gloas types. Selection never
-/// inspects them.
+/// Fork-coupling seam: one variant per fork, so `payload`/`execution_requests` always come from the
+/// same fork. Selection never inspects them.
+#[superstruct(variants(Gloas, Heze))]
 pub struct ExecutionPayloadData<E: EthSpec> {
+    #[superstruct(only(Gloas), partial_getter(rename = "payload_gloas"))]
     pub payload: ExecutionPayloadGloas<E>,
+    #[superstruct(only(Heze), partial_getter(rename = "payload_heze"))]
+    pub payload: ExecutionPayloadHeze<E>,
+    #[superstruct(only(Gloas), partial_getter(rename = "execution_requests_gloas"))]
     pub execution_requests: ExecutionRequestsGloas<E>,
+    #[superstruct(only(Heze), partial_getter(rename = "execution_requests_heze"))]
+    pub execution_requests: ExecutionRequestsHeze<E>,
+    #[superstruct(getter(copy))]
     pub builder_index: u64,
+    #[superstruct(getter(copy))]
     pub slot: Slot,
     pub blobs_and_proofs: (types::BlobsList<E>, types::KzgProofs<E>),
+}
+
+impl<E: EthSpec> ExecutionPayloadData<E> {
+    /// Unified access to the `payload` field, whose type differs per fork.
+    pub fn payload(&self) -> ExecutionPayloadRef<'_, E> {
+        match self {
+            Self::Gloas(data) => ExecutionPayloadRef::Gloas(&data.payload),
+            Self::Heze(data) => ExecutionPayloadRef::Heze(&data.payload),
+        }
+    }
+
+    /// Unified access to the `execution_requests` field, whose type differs per fork.
+    pub fn execution_requests(&self) -> ExecutionRequestsRef<'_, E> {
+        match self {
+            Self::Gloas(data) => ExecutionRequestsRef::Gloas(&data.execution_requests),
+            Self::Heze(data) => ExecutionRequestsRef::Heze(&data.execution_requests),
+        }
+    }
 }
 
 /// Where a payload bid came from, and the per-source data the winner needs (plus each source's
@@ -176,15 +205,15 @@ impl<E: EthSpec> BidCandidate<E> {
     /// terms are far below `Uint256::MAX`, so it is exact (a u64 gwei sum could saturate under a
     /// hostile `execution_payment` with the cap disabled).
     fn trusted_value(&self) -> Uint256 {
-        let bid = self.signed_bid.message();
+        let bid = &self.signed_bid.message;
         match &self.source {
             BidSource::Local { block_value, .. } => *block_value,
-            BidSource::Gossip => gwei_to_wei(bid.value()), // gossip `execution_payment` is zero
+            BidSource::Gossip => gwei_to_wei(bid.value), // gossip `execution_payment` is zero
             BidSource::Direct {
                 max_execution_payment,
                 ..
-            } => gwei_to_wei(bid.value()).saturating_add(gwei_to_wei(
-                bid.execution_payment().min(*max_execution_payment),
+            } => gwei_to_wei(bid.value).saturating_add(gwei_to_wei(
+                bid.execution_payment.min(*max_execution_payment),
             )),
         }
     }
@@ -225,10 +254,10 @@ impl<E: EthSpec> BidCandidate<E> {
     /// or the **unclamped** `value + execution_payment` (the proposer's real revenue; the clamp is a
     /// ranking-only trust bound).
     pub fn payload_value(&self) -> Uint256 {
-        let bid = self.signed_bid.message();
+        let bid = &self.signed_bid.message;
         match &self.source {
             BidSource::Local { block_value, .. } => *block_value,
-            _ => gwei_to_wei(bid.value().saturating_add(bid.execution_payment())),
+            _ => gwei_to_wei(bid.value.saturating_add(bid.execution_payment)),
         }
     }
 
@@ -272,7 +301,7 @@ mod tests {
     use super::*;
     use bls::Signature;
     use ssz_types::VariableList;
-    use types::{ExecutionPayloadBidGloas, SignedExecutionPayloadBidGloas, Spec};
+    use types::{ExecutionPayloadBid, SignedExecutionPayloadBid, Spec};
 
     type TestSpec = Spec;
 
@@ -297,17 +326,15 @@ mod tests {
         value_gwei: u64,
         payment_gwei: u64,
     ) -> Arc<SignedExecutionPayloadBid<TestSpec>> {
-        Arc::new(SignedExecutionPayloadBid::Gloas(
-            SignedExecutionPayloadBidGloas {
-                message: ExecutionPayloadBidGloas {
-                    builder_index,
-                    value: value_gwei,
-                    execution_payment: payment_gwei,
-                    ..Default::default()
-                },
-                signature: Signature::empty(),
+        Arc::new(SignedExecutionPayloadBid {
+            message: ExecutionPayloadBid {
+                builder_index,
+                value: value_gwei,
+                execution_payment: payment_gwei,
+                ..Default::default()
             },
-        ))
+            signature: Signature::empty(),
+        })
     }
 
     fn gossip(value_gwei: u64, boost: u64) -> BidCandidate<TestSpec> {
@@ -349,20 +376,20 @@ mod tests {
 
     fn local(block_value_gwei: u64, should_override_builder: bool) -> BidCandidate<TestSpec> {
         BidCandidate::local(
-            SignedExecutionPayloadBid::Gloas(SignedExecutionPayloadBidGloas {
-                message: ExecutionPayloadBidGloas {
+            SignedExecutionPayloadBid {
+                message: ExecutionPayloadBid {
                     builder_index: LOCAL_BUILDER,
                     ..Default::default()
                 },
                 signature: Signature::empty(),
-            }),
-            ExecutionPayloadData {
+            },
+            ExecutionPayloadData::Gloas(ExecutionPayloadDataGloas {
                 payload: ExecutionPayloadGloas::default(),
                 execution_requests: ExecutionRequestsGloas::default(),
                 builder_index: LOCAL_BUILDER,
                 slot: Slot::new(0),
                 blobs_and_proofs: (VariableList::empty(), VariableList::empty()),
-            },
+            }),
             gwei(block_value_gwei),
             should_override_builder,
         )
@@ -376,7 +403,7 @@ mod tests {
             BidSource::Direct { .. } => "direct",
         };
         (
-            win.signed_bid.message().builder_index(),
+            win.signed_bid.message.builder_index,
             win.is_local(),
             win.payload_value(),
             source,
@@ -637,6 +664,6 @@ mod tests {
         low.demote_for_circuit_breaker();
         high.demote_for_circuit_breaker();
         let winner = select_payload_bid(vec![low, high]).unwrap();
-        assert_eq!(winner.signed_bid.message().value(), 1_000);
+        assert_eq!(winner.signed_bid.message.value, 1_000);
     }
 }

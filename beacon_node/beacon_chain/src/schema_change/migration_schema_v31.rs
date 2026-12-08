@@ -2,7 +2,7 @@ use crate::beacon_chain::BeaconChainTypes;
 use ssz::{Decode, Encode};
 use store::hot_cold_store::HotColdDB;
 use store::{DBColumn, Error as StoreError, KeyValueStore, KeyValueStoreOp};
-use types::{Hash256, SignedExecutionPayloadEnvelope, SignedExecutionPayloadEnvelopeSummary};
+use types::{Hash256, SignedExecutionPayloadEnvelopeGloas, SignedExecutionPayloadEnvelopeSummary};
 
 /// Upgrade from schema v30 to v31.
 ///
@@ -18,7 +18,8 @@ pub fn upgrade_to_v31<T: BeaconChainTypes>(
 
     for result in db.hot_db.iter_column::<Hash256>(DBColumn::PayloadBody) {
         let (block_root, envelope_bytes) = result?;
-        let envelope = SignedExecutionPayloadEnvelope::<T::EthSpec>::from_ssz_bytes(
+        // v30 only ever stored Gloas envelopes, in the layout of `SignedExecutionPayloadEnvelopeGloas`.
+        let envelope = SignedExecutionPayloadEnvelopeGloas::<T::EthSpec>::from_ssz_bytes(
             &envelope_bytes,
         )
         .map_err(|error| {
@@ -40,7 +41,7 @@ pub fn upgrade_to_v31<T: BeaconChainTypes>(
 
         let summary = SignedExecutionPayloadEnvelopeSummary::from(&envelope);
 
-        if prune_payloads && envelope.slot() < split_slot {
+        if prune_payloads && envelope.message.slot() < split_slot {
             // The old full envelope occupies the same key as the new body, so it must be deleted.
             ops.push(KeyValueStoreOp::DeleteKey(
                 DBColumn::PayloadBody,
@@ -76,14 +77,14 @@ pub fn upgrade_to_v31<T: BeaconChainTypes>(
 fn finalized_as_empty<T: BeaconChainTypes>(
     db: &HotColdDB<T::EthSpec, T::HotStore, T::ColdStore>,
     block_root: Hash256,
-    envelope: &SignedExecutionPayloadEnvelope<T::EthSpec>,
+    envelope: &SignedExecutionPayloadEnvelopeGloas<T::EthSpec>,
 ) -> Result<bool, StoreError> {
     let split = db.get_split_info();
-    if envelope.slot() >= split.slot || block_root == split.block_root {
+    if envelope.message.slot() >= split.slot || block_root == split.block_root {
         return Ok(false);
     }
 
-    for slot in envelope.slot().as_u64().saturating_add(1)..split.slot.as_u64() {
+    for slot in envelope.message.slot().as_u64().saturating_add(1)..split.slot.as_u64() {
         let Some(next_root_bytes) = db
             .cold_db
             .get_bytes(DBColumn::BeaconBlockRoots, &slot.to_be_bytes())?
@@ -103,7 +104,7 @@ fn child_selects_empty<T: BeaconChainTypes>(
     db: &HotColdDB<T::EthSpec, T::HotStore, T::ColdStore>,
     block_root: Hash256,
     child_root: Hash256,
-    envelope: &SignedExecutionPayloadEnvelope<T::EthSpec>,
+    envelope: &SignedExecutionPayloadEnvelopeGloas<T::EthSpec>,
 ) -> Result<bool, StoreError> {
     if child_root == block_root {
         return Ok(false);

@@ -143,7 +143,7 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
                     .body()
                     .signed_execution_payload_bid()
                     .ok()
-                    .map(|bid| bid.message().parent_block_hash())
+                    .map(|bid| bid.message.parent_block_hash)
             });
 
         let mut blob_batch = Vec::<KeyValueStoreOp>::new();
@@ -232,7 +232,7 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
                 .body()
                 .signed_execution_payload_bid()
                 .ok()
-                .map(|bid| bid.message().block_hash())
+                .map(|bid| bid.message.block_hash)
                 .and_then(|bid_hash| {
                     child_bid_parent_hash.map(|child_parent_hash| bid_hash == child_parent_hash)
                 });
@@ -264,7 +264,7 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
                             }
                         })?;
                     }
-                    if envelope.envelope().message.builder_index == BUILDER_INDEX_SELF_BUILD {
+                    if envelope.envelope().message().builder_index() == BUILDER_INDEX_SELF_BUILD {
                         envelopes_to_verify.push((
                             block_root,
                             envelope.envelope().clone(),
@@ -326,7 +326,7 @@ impl<T: BeaconChainTypes> BeaconChain<T> {
                 .body()
                 .signed_execution_payload_bid()
                 .ok()
-                .map(|bid| bid.message().parent_block_hash());
+                .map(|bid| bid.message.parent_block_hash);
             signed_blocks.push(block);
 
             // If we've reached genesis, add the genesis block root to the batch for all slots

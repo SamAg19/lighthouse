@@ -14,8 +14,7 @@ use tree_hash_derive::TreeHash;
 use typenum::U0;
 
 use crate::{
-    ListRef, SignedExecutionPayloadBidGloas, SignedExecutionPayloadBidHeze,
-    SignedExecutionPayloadBidRef,
+    ListRef, SignedExecutionPayloadBid,
     attestation::{
         AttestationBase, AttestationElectra, AttestationGloas, AttestationRef, AttestationRefMut,
         PayloadAttestation,
@@ -26,11 +25,11 @@ use crate::{
     execution::{
         AbstractExecPayload, BlindedPayload, BlindedPayloadBellatrix, BlindedPayloadCapella,
         BlindedPayloadDeneb, BlindedPayloadElectra, BlindedPayloadFulu, Eth1Data, ExecutionPayload,
-        ExecutionPayloadBellatrix, ExecutionPayloadBidRef, ExecutionPayloadCapella,
-        ExecutionPayloadDeneb, ExecutionPayloadElectra, ExecutionPayloadFulu,
-        ExecutionPayloadGloas, ExecutionRequestsElectra, ExecutionRequestsGloas, FullPayload,
-        FullPayloadBellatrix, FullPayloadCapella, FullPayloadDeneb, FullPayloadElectra,
-        FullPayloadFulu, SignedBlsToExecutionChange,
+        ExecutionPayloadBellatrix, ExecutionPayloadCapella, ExecutionPayloadDeneb,
+        ExecutionPayloadElectra, ExecutionPayloadFulu, ExecutionPayloadGloas,
+        ExecutionRequestsElectra, ExecutionRequestsGloas, ExecutionRequestsHeze,
+        ExecutionRequestsRef, FullPayload, FullPayloadBellatrix, FullPayloadCapella,
+        FullPayloadDeneb, FullPayloadElectra, FullPayloadFulu, SignedBlsToExecutionChange,
     },
     exit::SignedVoluntaryExit,
     fork::{ForkName, map_fork_name},
@@ -229,21 +228,18 @@ pub struct BeaconBlockBody<E: EthSpec, Payload: AbstractExecPayload<E> = FullPay
     pub blob_kzg_commitments: KzgCommitments<E>,
     #[superstruct(only(Electra, Fulu))]
     pub execution_requests: ExecutionRequestsElectra<E>,
-    #[superstruct(
-        only(Gloas),
-        partial_getter(rename = "signed_execution_payload_bid_gloas")
-    )]
-    pub signed_execution_payload_bid: SignedExecutionPayloadBidGloas<E>,
-    #[superstruct(
-        only(Heze),
-        partial_getter(rename = "signed_execution_payload_bid_heze")
-    )]
-    pub signed_execution_payload_bid: SignedExecutionPayloadBidHeze<E>,
+    #[superstruct(only(Gloas, Heze))]
+    pub signed_execution_payload_bid: SignedExecutionPayloadBid<E>,
     #[superstruct(only(Gloas, Heze))]
     pub payload_attestations:
         ProgressiveVariableList<PayloadAttestation<E>, E::MaxPayloadAttestations>,
-    #[superstruct(only(Gloas, Heze))]
+    #[superstruct(
+        only(Gloas),
+        partial_getter(rename = "parent_execution_requests_gloas")
+    )]
     pub parent_execution_requests: ExecutionRequestsGloas<E>,
+    #[superstruct(only(Heze), partial_getter(rename = "parent_execution_requests_heze"))]
+    pub parent_execution_requests: ExecutionRequestsHeze<E>,
     #[superstruct(only(Base, Altair, Gloas, Heze))]
     #[metastruct(exclude_from(fields))]
     #[ssz(skip_serializing, skip_deserializing)]
@@ -283,12 +279,6 @@ impl<E: EthSpec, Payload: AbstractExecPayload<E>> BeaconBlockBody<E, Payload> {
     pub fn fork_name(&self) -> ForkName {
         self.to_ref().fork_name()
     }
-
-    pub fn signed_execution_payload_bid(
-        &self,
-    ) -> Result<SignedExecutionPayloadBidRef<'_, E>, BeaconStateError> {
-        self.to_ref().signed_execution_payload_bid()
-    }
 }
 
 impl<'a, E: EthSpec, Payload: AbstractExecPayload<E>> BeaconBlockBodyRef<'a, E, Payload> {
@@ -305,9 +295,9 @@ impl<'a, E: EthSpec, Payload: AbstractExecPayload<E>> BeaconBlockBodyRef<'a, E, 
         }
     }
 
-    pub fn signed_execution_payload_bid(
+    pub fn parent_execution_requests(
         &self,
-    ) -> Result<SignedExecutionPayloadBidRef<'a, E>, BeaconStateError> {
+    ) -> Result<ExecutionRequestsRef<'a, E>, BeaconStateError> {
         match self {
             Self::Base(_)
             | Self::Altair(_)
@@ -316,12 +306,8 @@ impl<'a, E: EthSpec, Payload: AbstractExecPayload<E>> BeaconBlockBodyRef<'a, E, 
             | Self::Deneb(_)
             | Self::Electra(_)
             | Self::Fulu(_) => Err(BeaconStateError::IncorrectStateVariant),
-            Self::Gloas(body) => Ok(SignedExecutionPayloadBidRef::Gloas(
-                &body.signed_execution_payload_bid,
-            )),
-            Self::Heze(body) => Ok(SignedExecutionPayloadBidRef::Heze(
-                &body.signed_execution_payload_bid,
-            )),
+            Self::Gloas(body) => Ok(ExecutionRequestsRef::Gloas(&body.parent_execution_requests)),
+            Self::Heze(body) => Ok(ExecutionRequestsRef::Heze(&body.parent_execution_requests)),
         }
     }
 
@@ -432,16 +418,8 @@ impl<'a, E: EthSpec, Payload: AbstractExecPayload<E>> BeaconBlockBodyRef<'a, E, 
     fn gloas_execution_block_hash_proof(&self) -> Result<Vec<Hash256>, BeaconStateError> {
         let signed_bid = self.signed_execution_payload_bid()?;
 
-        let (bid, signature) = match signed_bid {
-            SignedExecutionPayloadBidRef::Gloas(signed_bid) => (
-                ExecutionPayloadBidRef::Gloas(&signed_bid.message),
-                &signed_bid.signature,
-            ),
-            SignedExecutionPayloadBidRef::Heze(signed_bid) => (
-                ExecutionPayloadBidRef::Heze(&signed_bid.message),
-                &signed_bid.signature,
-            ),
-        };
+        let bid = &signed_bid.message;
+        let signature = &signed_bid.signature;
 
         let mut proof = merkle_proof::progressive_container_proof(
             &bid.field_roots(),

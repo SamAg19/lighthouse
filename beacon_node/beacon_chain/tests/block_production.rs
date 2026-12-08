@@ -13,10 +13,10 @@ use proto_array::PayloadStatus;
 use ssz::Encode;
 use std::sync::Arc;
 use types::{
-    Address, BeaconBlock, BeaconState, Checkpoint, Epoch, ExecutionBlockHash,
-    ExecutionPayloadBidGloas, ExecutionPayloadHeader, ExecutionPayloadHeaderFulu,
-    ExecutionRequests, ExecutionRequestsGloas, Hash256, SignedExecutionPayloadBid, Slot, Spec,
-    WithdrawalRequest, consts::gloas::PAYLOAD_BUILDER_VERSION,
+    Address, BeaconBlock, BeaconState, Checkpoint, Epoch, ExecutionBlockHash, ExecutionPayloadBid,
+    ExecutionPayloadHeader, ExecutionPayloadHeaderFulu, ExecutionRequests, ExecutionRequestsGloas,
+    ExecutionRequestsRef, Hash256, SignedExecutionPayloadBid, Slot, Spec, WithdrawalRequest,
+    consts::gloas::PAYLOAD_BUILDER_VERSION,
 };
 
 type E = Spec;
@@ -107,7 +107,14 @@ async fn gloas_block_production_filters_exits_with_parent_partial_withdrawals() 
         .make_block_with_envelope(parent_state, child_slot)
         .await;
     let body = block_contents.0.message().body();
-    assert_eq!(body.parent_execution_requests().unwrap(), &requests);
+    // Compare EIP-7685 request lists: a Heze child carries these requests with empty PQ lists,
+    // which the list leaves out.
+    assert_eq!(
+        body.parent_execution_requests()
+            .unwrap()
+            .get_execution_requests_list(),
+        ExecutionRequestsRef::Gloas(&requests).get_execution_requests_list()
+    );
     let included_exits: Vec<_> = body
         .voluntary_exits()
         .iter()
@@ -229,7 +236,7 @@ impl BuilderOnlyProposer {
     }
 
     fn signed_builder_bid(&self) -> Arc<SignedExecutionPayloadBid<E>> {
-        let bid = ExecutionPayloadBidGloas::<E> {
+        let bid = ExecutionPayloadBid::<E> {
             slot: Slot::new(1),
             builder_index: BUILDER_INDEX,
             value: BID_VALUE,
@@ -308,7 +315,7 @@ async fn gloas_block_production_without_an_execution_layer_uses_a_builder_bid() 
             .body()
             .signed_execution_payload_bid()
             .expect("a Gloas block carries a bid")
-            .clone_as_signed_execution_payload_bid(),
+            .clone(),
         bid.as_ref(),
         "the proposal must carry the builder's bid, not a local build"
     );

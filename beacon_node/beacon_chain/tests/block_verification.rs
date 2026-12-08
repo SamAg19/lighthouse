@@ -329,8 +329,18 @@ fn update_proposal_signatures(
 fn update_envelope_block_root(snapshot: &mut SegmentSnapshot) {
     if let Some(envelope) = snapshot.execution_envelope.as_ref() {
         let mut envelope = envelope.as_ref().clone();
-        envelope.message.beacon_block_root = snapshot.beacon_block.canonical_root();
-        envelope.message.parent_beacon_block_root = snapshot.beacon_block.parent_root();
+        let beacon_block_root = snapshot.beacon_block.canonical_root();
+        let parent_beacon_block_root = snapshot.beacon_block.parent_root();
+        match &mut envelope {
+            SignedExecutionPayloadEnvelope::Gloas(inner) => {
+                inner.message.beacon_block_root = beacon_block_root;
+                inner.message.parent_beacon_block_root = parent_beacon_block_root;
+            }
+            SignedExecutionPayloadEnvelope::Heze(inner) => {
+                inner.message.beacon_block_root = beacon_block_root;
+                inner.message.parent_beacon_block_root = parent_beacon_block_root;
+            }
+        }
         snapshot.execution_envelope = Some(Arc::new(envelope));
     }
 }
@@ -2099,7 +2109,7 @@ async fn gloas_gossip_rejects_bid_not_building_on_parent(gloas_fork_epoch: Epoch
     let bad_hash = ExecutionBlockHash::repeat_byte(0xde);
     invalid_block
         .body_mut()
-        .signed_execution_payload_bid_gloas_mut()
+        .signed_execution_payload_bid_mut()
         .unwrap()
         .message
         .parent_block_hash = bad_hash;
@@ -2507,7 +2517,10 @@ async fn range_sync_block_new_gloas_rejects_slot_mismatch() {
         return;
     };
 
-    envelope.message.payload.slot_number += 1;
+    match &mut envelope {
+        SignedExecutionPayloadEnvelope::Gloas(inner) => inner.message.payload.slot_number += 1,
+        SignedExecutionPayloadEnvelope::Heze(inner) => inner.message.payload.slot_number += 1,
+    }
     let bid = block
         .message()
         .body()
@@ -2532,7 +2545,10 @@ async fn range_sync_block_new_gloas_rejects_builder_index_mismatch() {
         return;
     };
 
-    envelope.message.builder_index += 1;
+    match &mut envelope {
+        SignedExecutionPayloadEnvelope::Gloas(inner) => inner.message.builder_index += 1,
+        SignedExecutionPayloadEnvelope::Heze(inner) => inner.message.builder_index += 1,
+    }
     let bid = block
         .message()
         .body()
@@ -2557,7 +2573,15 @@ async fn range_sync_block_new_gloas_rejects_block_hash_mismatch() {
         return;
     };
 
-    envelope.message.payload.block_hash = ExecutionBlockHash::repeat_byte(0x22);
+    let block_hash = ExecutionBlockHash::repeat_byte(0x22);
+    match &mut envelope {
+        SignedExecutionPayloadEnvelope::Gloas(inner) => {
+            inner.message.payload.block_hash = block_hash
+        }
+        SignedExecutionPayloadEnvelope::Heze(inner) => {
+            inner.message.payload.block_hash = block_hash
+        }
+    }
     let bid = block
         .message()
         .body()
@@ -3115,7 +3139,7 @@ async fn process_chain_segment_rejects_envelope_with_invalid_signature() {
     let mut envelope = envelope.unwrap();
 
     // Manually modify the envelope signature
-    envelope.signature = junk_signature();
+    *envelope.signature_mut() = junk_signature();
 
     let columns = generate_data_column_sidecars_from_block(&block, &harness.chain.spec);
     let bid = block
@@ -3215,7 +3239,7 @@ async fn process_chain_segment_partial_import_with_invalid_envelope() {
     let mut envelope2 =
         SignedExecutionPayloadEnvelope::clone(chain_dump[1].execution_envelope.as_ref().unwrap());
     // modify the envelope signature to make the envelope invalid
-    envelope2.signature = junk_signature();
+    *envelope2.signature_mut() = junk_signature();
     let columns2 = generate_data_column_sidecars_from_block(&block2, &harness.chain.spec);
     let bid2 = block2
         .message()

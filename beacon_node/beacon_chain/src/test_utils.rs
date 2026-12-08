@@ -30,7 +30,7 @@ use bls::{
 use eth2::types::{GraffitiPolicy, SignedBlockContentsTuple};
 use execution_layer::test_utils::generate_genesis_header;
 use execution_layer::{
-    ExecutionLayer, NewPayloadRequest, NewPayloadRequestGloas,
+    ExecutionLayer, NewPayloadRequest,
     auth::JwtKey,
     test_utils::{DEFAULT_JWT_SECRET, ExecutionBlockGenerator, MockBuilder, MockExecutionLayer},
 };
@@ -54,7 +54,7 @@ use rand::seq::SliceRandom;
 use rayon::prelude::*;
 use sensitive_url::SensitiveUrl;
 use slot_clock::{SlotClock, TestingSlotClock};
-use ssz::{BitVector, Encode};
+use ssz::Encode;
 use ssz_types::{ProgressiveVariableList, RuntimeVariableList, VariableList};
 use state_processing::ConsensusContext;
 use state_processing::per_block_processing::compute_timestamp_at_slot;
@@ -1346,9 +1346,9 @@ where
             .latest_execution_payload_bid()
             .expect("gossip bids require a Gloas state");
         let parent_block_hash = if parent_payload_status == PayloadStatus::Full {
-            parent_bid.block_hash()
+            parent_bid.block_hash
         } else {
-            parent_bid.parent_block_hash()
+            parent_bid.parent_block_hash
         };
         let parent_block_root = *state
             .get_block_root(slot - 1)
@@ -1360,37 +1360,25 @@ where
             &self.rng.lock().random::<[u8; 32]>(),
         ));
 
-        let bid = match &state {
-            BeaconState::Heze(_) => ExecutionPayloadBid::Heze(ExecutionPayloadBidHeze {
-                parent_block_hash,
-                parent_block_root,
-                block_hash,
-                prev_randao,
-                fee_recipient: Address::zero(),
-                gas_limit: 30_000_000,
-                builder_index,
-                slot,
-                value,
-                execution_payment: 0,
-                blob_kzg_commitments: Default::default(),
-                // Commit to empty execution requests so an envelope answering this bid can exist.
-                execution_requests_root: ExecutionRequestsGloas::<E>::default().tree_hash_root(),
-                inclusion_list_bits: BitVector::new(),
-            }),
-            _ => ExecutionPayloadBid::Gloas(ExecutionPayloadBidGloas {
-                parent_block_hash,
-                parent_block_root,
-                block_hash,
-                prev_randao,
-                fee_recipient: Address::zero(),
-                gas_limit: 30_000_000,
-                builder_index,
-                slot,
-                value,
-                execution_payment: 0,
-                blob_kzg_commitments: Default::default(),
-                execution_requests_root: ExecutionRequestsGloas::<E>::default().tree_hash_root(),
-            }),
+        let bid = ExecutionPayloadBid {
+            parent_block_hash,
+            parent_block_root,
+            block_hash,
+            prev_randao,
+            fee_recipient: Address::zero(),
+            gas_limit: 30_000_000,
+            builder_index,
+            slot,
+            value,
+            execution_payment: 0,
+            blob_kzg_commitments: Default::default(),
+            // Commit to the slot fork's empty execution requests so an envelope answering this bid
+            // can exist.
+            execution_requests_root: if self.spec.fork_name_at_slot::<E>(slot).heze_enabled() {
+                ExecutionRequestsHeze::<E>::default().tree_hash_root()
+            } else {
+                ExecutionRequestsGloas::<E>::default().tree_hash_root()
+            },
         };
 
         let builder_pubkey = state
@@ -1410,19 +1398,9 @@ where
             state.genesis_validators_root(),
         );
         let signature = keypair.sk.sign(bid.signing_root(domain));
-        match bid {
-            ExecutionPayloadBid::Gloas(message) => {
-                SignedExecutionPayloadBid::Gloas(SignedExecutionPayloadBidGloas {
-                    message,
-                    signature,
-                })
-            }
-            ExecutionPayloadBid::Heze(message) => {
-                SignedExecutionPayloadBid::Heze(SignedExecutionPayloadBidHeze {
-                    message,
-                    signature,
-                })
-            }
+        SignedExecutionPayloadBid {
+            message: bid,
+            signature,
         }
     }
 
@@ -1448,28 +1426,53 @@ where
         let timestamp = compute_timestamp_at_slot(post_state, post_state.slot(), &self.spec)
             .expect("should compute timestamp");
 
-        let payload = ExecutionPayloadGloas {
-            parent_hash: *post_state
-                .latest_block_hash()
-                .expect("Gloas state should have a latest block hash"),
-            prev_randao: bid.prev_randao(),
-            gas_limit: bid.gas_limit(),
-            timestamp,
-            withdrawals,
-            block_hash: bid.block_hash(),
-            slot_number: post_state.slot(),
-            ..Default::default()
-        };
-        let envelope = ExecutionPayloadEnvelope {
-            payload,
-            execution_requests: ExecutionRequestsGloas::default(),
-            builder_index: bid.builder_index(),
-            beacon_block_root: block.canonical_root(),
-            parent_beacon_block_root: post_state.latest_block_header().parent_root,
+        let parent_hash = *post_state
+            .latest_block_hash()
+            .expect("Gloas state should have a latest block hash");
+        let beacon_block_root = block.canonical_root();
+        let parent_beacon_block_root = post_state.latest_block_header().parent_root;
+        let envelope = if self
+            .spec
+            .fork_name_at_slot::<E>(post_state.slot())
+            .heze_enabled()
+        {
+            ExecutionPayloadEnvelope::Heze(ExecutionPayloadEnvelopeHeze {
+                payload: ExecutionPayloadHeze {
+                    parent_hash,
+                    prev_randao: bid.prev_randao,
+                    gas_limit: bid.gas_limit,
+                    timestamp,
+                    withdrawals,
+                    block_hash: bid.block_hash,
+                    slot_number: post_state.slot(),
+                    ..Default::default()
+                },
+                execution_requests: ExecutionRequestsHeze::default(),
+                builder_index: bid.builder_index,
+                beacon_block_root,
+                parent_beacon_block_root,
+            })
+        } else {
+            ExecutionPayloadEnvelope::Gloas(ExecutionPayloadEnvelopeGloas {
+                payload: ExecutionPayloadGloas {
+                    parent_hash,
+                    prev_randao: bid.prev_randao,
+                    gas_limit: bid.gas_limit,
+                    timestamp,
+                    withdrawals,
+                    block_hash: bid.block_hash,
+                    slot_number: post_state.slot(),
+                    ..Default::default()
+                },
+                execution_requests: ExecutionRequestsGloas::default(),
+                builder_index: bid.builder_index,
+                beacon_block_root,
+                parent_beacon_block_root,
+            })
         };
 
         let builder_pubkey = post_state
-            .get_builder(bid.builder_index())
+            .get_builder(bid.builder_index)
             .expect("builder should be registered")
             .pubkey;
         let keypair = self
@@ -1485,10 +1488,7 @@ where
             post_state.genesis_validators_root(),
         );
         let signature = keypair.sk.sign(envelope.signing_root(domain));
-        SignedExecutionPayloadEnvelope {
-            message: envelope,
-            signature,
-        }
+        SignedExecutionPayloadEnvelope::from_message(envelope, signature)
     }
 
     /// Insert a gossip bid from `builder_index` into the chain's bid cache and produce a block
@@ -1522,8 +1522,8 @@ where
                 .body()
                 .signed_execution_payload_bid()
                 .expect("Gloas block should carry a bid")
-                .message()
-                .builder_index(),
+                .message
+                .builder_index,
             builder_index,
             "the external bid should have won block production"
         );
@@ -1665,10 +1665,10 @@ where
                 );
                 let message = envelope.signing_root(domain);
                 let signature = self.validator_keypairs[proposer_index].sk.sign(message);
-                SignedExecutionPayloadEnvelope {
-                    message: Arc::unwrap_or_clone(envelope),
+                SignedExecutionPayloadEnvelope::from_message(
+                    Arc::unwrap_or_clone(envelope),
                     signature,
-                }
+                )
             });
 
         let block_contents: SignedBlockContentsTuple<E> = (signed_block, None);
@@ -1774,7 +1774,7 @@ where
     /// Only works for a builder registered from `validator_keypairs[builder_index]`.
     pub fn sign_payload_bid(
         &self,
-        bid: ExecutionPayloadBidGloas<E>,
+        bid: ExecutionPayloadBid<E>,
         state: &BeaconState<E>,
     ) -> Arc<SignedExecutionPayloadBid<E>> {
         let domain = self.spec.get_domain(
@@ -1785,14 +1785,12 @@ where
         );
         let signature = self.validator_keypairs[bid.builder_index as usize]
             .sk
-            .sign(ExecutionPayloadBidRef::Gloas(&bid).signing_root(domain));
+            .sign(bid.signing_root(domain));
 
-        Arc::new(SignedExecutionPayloadBid::Gloas(
-            SignedExecutionPayloadBidGloas {
-                message: bid,
-                signature,
-            },
-        ))
+        Arc::new(SignedExecutionPayloadBid {
+            message: bid,
+            signature,
+        })
     }
 
     /// Sign a beacon block using the proposer's key.
@@ -3445,7 +3443,7 @@ where
             slot = %signed_envelope.slot(),
             "Processing execution payload envelope"
         );
-        let payload_block_hash = signed_envelope.message.payload.block_hash;
+        let payload_block_hash = signed_envelope.block_hash();
 
         state_processing::envelope_processing::verify_execution_payload_envelope(
             state,
@@ -3464,25 +3462,20 @@ where
             .expect("should read block from store")
             .expect("block should exist in store");
 
-        let bid = block
+        let bid = &block
             .message()
             .body()
             .signed_execution_payload_bid()
             .expect("Gloas block should have a payload bid")
-            .message();
+            .message;
 
         let versioned_hashes = bid
-            .blob_kzg_commitments()
+            .blob_kzg_commitments
             .iter()
             .map(kzg_commitment_to_versioned_hash)
             .collect();
 
-        let request = NewPayloadRequest::Gloas(NewPayloadRequestGloas {
-            execution_payload: &signed_envelope.message.payload,
-            versioned_hashes,
-            parent_beacon_block_root: block.message().parent_root(),
-            execution_requests: &signed_envelope.message.execution_requests,
-        });
+        let request = NewPayloadRequest::from_envelope(signed_envelope.message(), versioned_hashes);
 
         self.chain
             .execution_layer
@@ -4583,13 +4576,13 @@ pub fn generate_data_column_sidecars_from_block<E: EthSpec>(
     // Load the precomputed column sidecar to avoid computing them for every block in the tests.
     // Then repeat the cells and proofs for every blob
     if block.fork_name_unchecked().gloas_enabled() {
-        let kzg_commitments = block
+        let kzg_commitments = &block
             .message()
             .body()
             .signed_execution_payload_bid()
             .expect("Gloas block should have a payload bid")
-            .message()
-            .blob_kzg_commitments();
+            .message
+            .blob_kzg_commitments;
         if kzg_commitments.is_empty() {
             return vec![];
         }

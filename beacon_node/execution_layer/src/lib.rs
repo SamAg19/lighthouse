@@ -37,6 +37,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use strum::AsRefStr;
+use superstruct::superstruct;
 use task_executor::TaskExecutor;
 use tokio::{
     sync::{Mutex, MutexGuard, RwLock},
@@ -50,11 +51,11 @@ use types::execution::BlockProductionVersion;
 use types::kzg_ext::{KzgCommitments, ProgressiveKzgCommitments};
 use types::{
     AbstractExecPayload, BlobsList, ExecutionRequests, ExecutionRequestsElectra,
-    ExecutionRequestsGloas, KzgProofs, ProgressiveTransactions, SignedBlindedBeaconBlock,
+    ExecutionRequestsGloas, ExecutionRequestsHeze, KzgProofs, SignedBlindedBeaconBlock,
 };
 use types::{
     BeaconStateError, BlindedPayload, ChainSpec, ColumnIndex, Epoch, ExecutionPayloadGloas,
-    FullPayload, ProposerPreparationData, Slot,
+    ExecutionPayloadHeze, FullPayload, ProposerPreparationData, Slot,
 };
 
 mod block_hash;
@@ -157,7 +158,6 @@ pub enum Error {
     PayloadBodiesByHashV2NotSupported,
     PayloadBodiesByHashNotSupported,
     GetBlobsNotSupported,
-    GetInclusionListNotSupported,
     InvalidJWTSecret(String),
     InvalidForkForPayload,
     InvalidPayloadBody(String),
@@ -204,31 +204,60 @@ pub enum BlockProposalContentsType<E: EthSpec> {
     Blinded(BlockProposalContents<E, BlindedPayload<E>>),
 }
 
-pub struct BlockProposalContentsGloas<E: EthSpec> {
+#[superstruct(variants(Gloas, Heze))]
+pub struct PayloadProposalContents<E: EthSpec> {
+    #[superstruct(only(Gloas), partial_getter(rename = "payload_gloas"))]
     pub payload: ExecutionPayloadGloas<E>,
+    #[superstruct(only(Heze), partial_getter(rename = "payload_heze"))]
+    pub payload: ExecutionPayloadHeze<E>,
     pub payload_value: Uint256,
     pub blob_kzg_commitments: ProgressiveKzgCommitments<E>,
     pub blobs_and_proofs: (BlobsList<E>, KzgProofs<E>),
+    #[superstruct(only(Gloas), partial_getter(rename = "execution_requests_gloas"))]
     pub execution_requests: ExecutionRequestsGloas<E>,
+    #[superstruct(only(Heze), partial_getter(rename = "execution_requests_heze"))]
+    pub execution_requests: ExecutionRequestsHeze<E>,
     pub should_override_builder: bool,
 }
 
-impl<E: EthSpec> TryFrom<GetPayloadResponseGloas<E>> for BlockProposalContentsGloas<E> {
-    type Error = ssz_types::Error;
+impl<E: EthSpec> TryFrom<GetPayloadResponse<E>> for PayloadProposalContents<E> {
+    type Error = Error;
 
-    fn try_from(response: GetPayloadResponseGloas<E>) -> Result<Self, Self::Error> {
-        Ok(Self {
-            payload: response.execution_payload,
-            payload_value: response.block_value,
-            // Convert the EL blob commitments to the progressive list type used from Gloas
-            // onwards (EIP-7688).
-            blob_kzg_commitments: ProgressiveKzgCommitments::<E>::new(
-                response.blobs_bundle.commitments.into(),
-            )?,
-            blobs_and_proofs: (response.blobs_bundle.blobs, response.blobs_bundle.proofs),
-            execution_requests: response.requests,
-            should_override_builder: response.should_override_builder,
-        })
+    fn try_from(response: GetPayloadResponse<E>) -> Result<Self, Self::Error> {
+        // The blob commitments are converted to the progressive list type used from Gloas
+        // onwards (EIP-7688).
+        match response {
+            GetPayloadResponse::Gloas(response) => {
+                Ok(Self::Gloas(PayloadProposalContentsGloas {
+                    payload: response.execution_payload,
+                    payload_value: response.block_value,
+                    blob_kzg_commitments: ProgressiveKzgCommitments::<E>::new(
+                        response.blobs_bundle.commitments.into(),
+                    )?,
+                    blobs_and_proofs: (response.blobs_bundle.blobs, response.blobs_bundle.proofs),
+                    execution_requests: response.requests,
+                    should_override_builder: response.should_override_builder,
+                }))
+            }
+            GetPayloadResponse::Heze(response) => Ok(Self::Heze(PayloadProposalContentsHeze {
+                payload: response.execution_payload,
+                payload_value: response.block_value,
+                blob_kzg_commitments: ProgressiveKzgCommitments::<E>::new(
+                    response.blobs_bundle.commitments.into(),
+                )?,
+                blobs_and_proofs: (response.blobs_bundle.blobs, response.blobs_bundle.proofs),
+                execution_requests: response.requests,
+                should_override_builder: response.should_override_builder,
+            })),
+            GetPayloadResponse::Bellatrix(_)
+            | GetPayloadResponse::Capella(_)
+            | GetPayloadResponse::Deneb(_)
+            | GetPayloadResponse::Electra(_)
+            | GetPayloadResponse::Fulu(_) => Err(Error::Unexpected(
+                "get_payload_gloas should always return a Gloas or Heze `GetPayloadResponse` variant"
+                    .to_owned(),
+            )),
+        }
     }
 }
 
@@ -291,7 +320,7 @@ impl<E: EthSpec, Payload: AbstractExecPayload<E>> TryFrom<GetPayloadResponse<E>>
                 block_value,
                 kzg_commitments: bundle.commitments,
                 blobs_and_proofs: Some((bundle.blobs, bundle.proofs)),
-                // Gloas payloads are handled via `BlockProposalContentsGloas`, not this path.
+                // Gloas payloads are handled via `PayloadProposalContents`, not this path.
                 requests: match maybe_requests {
                     Some(ExecutionRequests::Electra(requests)) => Some(requests),
                     Some(ExecutionRequests::Gloas(_)) | Some(ExecutionRequests::Heze(_)) => {
@@ -939,19 +968,14 @@ impl<E: EthSpec> ExecutionLayer<E> {
     pub async fn get_payload_gloas(
         &self,
         payload_parameters: PayloadParameters<'_>,
-    ) -> Result<BlockProposalContentsGloas<E>, Error> {
+    ) -> Result<PayloadProposalContents<E>, Error> {
         let payload_response_type = self.get_full_payload_caching(payload_parameters).await?;
         let GetPayloadResponseType::Full(payload_response) = payload_response_type else {
             return Err(Error::Unexpected(
                 "get_payload_gloas should never return a blinded payload".to_owned(),
             ));
         };
-        let GetPayloadResponse::Gloas(payload_response) = payload_response else {
-            return Err(Error::Unexpected(
-                "get_payload_gloas should always return a gloas `GetPayloadResponse` variant"
-                    .to_owned(),
-            ));
-        };
+        let payload_contents = PayloadProposalContents::try_from(payload_response)?;
         metrics::inc_counter_vec(
             &metrics::EXECUTION_LAYER_GET_PAYLOAD_OUTCOME,
             &[metrics::SUCCESS],
@@ -961,7 +985,7 @@ impl<E: EthSpec> ExecutionLayer<E> {
             &[metrics::LOCAL],
         );
 
-        Ok(payload_response.try_into()?)
+        Ok(payload_contents)
     }
 
     /// Maps to the `engine_getPayload` JSON-RPC call.
@@ -1800,20 +1824,6 @@ impl<E: EthSpec> ExecutionLayer<E> {
         }
     }
 
-    pub async fn get_inclusion_list_v1(&self) -> Result<ProgressiveTransactions, Error> {
-        let capabilities = self.get_engine_capabilities(None).await?;
-
-        if capabilities.get_inclusion_list_v1 {
-            self.engine()
-                .request(|engine| async move { engine.api.get_inclusion_list_v1().await })
-                .await
-                .map_err(Box::new)
-                .map_err(Error::EngineError)
-        } else {
-            Err(Error::GetInclusionListNotSupported)
-        }
-    }
-
     pub async fn get_block_by_number(
         &self,
         query: BlockByNumberQuery<'_>,
@@ -2109,7 +2119,7 @@ mod test {
     use super::*;
     use crate::test_utils::{Block, MockExecutionLayer as GenericMockExecutionLayer};
     use task_executor::test_utils::TestRuntime;
-    use types::Spec;
+    use types::{ProgressiveTransactions, Spec};
 
     type MockExecutionLayer = GenericMockExecutionLayer<Spec>;
 

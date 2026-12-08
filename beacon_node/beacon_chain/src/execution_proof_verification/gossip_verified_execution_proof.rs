@@ -18,7 +18,9 @@ use types::execution::{
     ExecutionProof, ExecutionProofEnvelope, NewPayloadRequest, PublicInput,
     STATELESS_INPUT_SCHEMA_ID, SignedExecutionProofEnvelope, VersionedHashes,
 };
-use types::{ChainSpec, Domain, EthSpec, Hash256, SignedRoot, Slot};
+use types::{
+    ChainSpec, Domain, EthSpec, Hash256, SignedExecutionPayloadEnvelope, SignedRoot, Slot,
+};
 
 pub struct GossipVerificationContext<'a, T: BeaconChainTypes> {
     pub chain: &'a Arc<BeaconChain<T>>,
@@ -236,14 +238,21 @@ fn get_execution_proof<T: BeaconChainTypes>(
     proof_envelope: &ExecutionProofEnvelope,
     block_root: Hash256,
 ) -> Result<ExecutionProof, Error> {
-    let payload_envelope = chain
+    let signed_payload_envelope = chain
         .store
         .get_signed_payload_envelope(&block_root)
         .map_err(|e| Error::BeaconChainError(Box::new(e.into())))?
         .ok_or(Error::PayloadUnavailable {
             beacon_block_root: block_root,
-        })?
-        .message;
+        })?;
+    // The proof request holds Gloas types, so only Gloas envelopes can be proven.
+    let SignedExecutionPayloadEnvelope::Gloas(signed_payload_envelope) = signed_payload_envelope
+    else {
+        return Err(Error::BeaconChainError(Box::new(
+            BeaconChainError::UnsupportedFork,
+        )));
+    };
+    let payload_envelope = signed_payload_envelope.message;
 
     // Commitments live on the bid, not the envelope.
     let bid = load_gloas_payload_bid(block_root, chain)
@@ -253,8 +262,8 @@ fn get_execution_proof<T: BeaconChainTypes>(
         })?;
 
     let versioned_hashes = VersionedHashes::<T::EthSpec>::new(
-        bid.message()
-            .blob_kzg_commitments()
+        bid.message
+            .blob_kzg_commitments
             .iter()
             .map(kzg_commitment_to_versioned_hash)
             .collect(),
