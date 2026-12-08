@@ -197,6 +197,13 @@ impl<E: EthSpec> ExecutionPayloadEnvelopeRef<'_, E> {
             Self::Heze(envelope) => envelope.slot(),
         }
     }
+
+    pub fn fork_name_unchecked(&self) -> ForkName {
+        match self {
+            Self::Gloas(_) => ForkName::Gloas,
+            Self::Heze(_) => ForkName::Heze,
+        }
+    }
 }
 
 impl<E: EthSpec> SignedRoot for ExecutionPayloadEnvelope<E> {}

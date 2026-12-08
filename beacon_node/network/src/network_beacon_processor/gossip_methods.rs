@@ -3975,6 +3975,7 @@ impl<T: BeaconChainTypes> NetworkBeaconProcessor<T> {
 
                     EnvelopeError::BadSignature
                     | EnvelopeError::BuilderIndexMismatch { .. }
+                    | EnvelopeError::ForkMismatch { .. }
                     | EnvelopeError::SlotMismatch { .. }
                     | EnvelopeError::BlockHashMismatch { .. }
                     | EnvelopeError::ParentBeaconBlockRootMismatch { .. }

@@ -30,7 +30,7 @@ use strum::AsRefStr;
 use tracing::{instrument, warn};
 use types::{
     BeaconState, BeaconStateError, BuilderIndex, DataColumnSidecarList, EthSpec,
-    ExecutionBlockHash, ExecutionPayloadEnvelopeRef, Hash256, SignedExecutionPayloadBid,
+    ExecutionBlockHash, ExecutionPayloadEnvelopeRef, ForkName, Hash256, SignedExecutionPayloadBid,
     SignedExecutionPayloadEnvelope, Slot,
 };
 
@@ -219,6 +219,8 @@ pub enum EnvelopeError {
     BadSignature,
     /// The builder index doesn't match the committed bid
     BuilderIndexMismatch { committed_bid: u64, envelope: u64 },
+    /// The envelope's variant doesn't match the fork of its block.
+    ForkMismatch { block: ForkName, envelope: ForkName },
     /// The envelope slot doesn't match the block
     SlotMismatch { block: Slot, envelope: Slot },
     /// The validator index is unknown
@@ -310,6 +312,7 @@ impl EnvelopeError {
         match self {
             EnvelopeError::BadSignature
             | EnvelopeError::BuilderIndexMismatch { .. }
+            | EnvelopeError::ForkMismatch { .. }
             | EnvelopeError::SlotMismatch { .. }
             | EnvelopeError::BlockHashMismatch { .. }
             | EnvelopeError::ParentBeaconBlockRootMismatch { .. }

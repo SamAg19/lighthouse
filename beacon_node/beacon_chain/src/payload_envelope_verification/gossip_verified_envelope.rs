@@ -61,6 +61,14 @@ pub(crate) fn verify_envelope_consistency<E: EthSpec>(
         });
     }
 
+    // Check that the envelope's variant matches the fork of its block.
+    if envelope.fork_name_unchecked() != block.fork_name_unchecked() {
+        return Err(EnvelopeError::ForkMismatch {
+            block: block.fork_name_unchecked(),
+            envelope: envelope.fork_name_unchecked(),
+        });
+    }
+
     // Check that the slot of the envelope matches the slot of the block.
     if envelope.slot() != block.slot() {
         return Err(EnvelopeError::SlotMismatch {
