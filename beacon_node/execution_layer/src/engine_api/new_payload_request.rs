@@ -5,12 +5,12 @@ use state_processing::per_block_processing::deneb::kzg_commitment_to_versioned_h
 use superstruct::superstruct;
 use types::{
     BeaconBlockRef, BeaconStateError, EthSpec, ExecutionBlockHash, ExecutionPayload,
-    ExecutionPayloadRef, Hash256, VersionedHash,
+    ExecutionPayloadEnvelopeRef, ExecutionPayloadRef, Hash256, VersionedHash,
 };
 use types::{
     ExecutionPayloadBellatrix, ExecutionPayloadCapella, ExecutionPayloadDeneb,
     ExecutionPayloadElectra, ExecutionPayloadFulu, ExecutionPayloadGloas, ExecutionPayloadHeze,
-    ExecutionRequestsElectra, ExecutionRequestsGloas, ExecutionRequestsRef,
+    ExecutionRequestsElectra, ExecutionRequestsGloas, ExecutionRequestsHeze, ExecutionRequestsRef,
 };
 
 #[superstruct(
@@ -55,8 +55,10 @@ pub struct NewPayloadRequest<'block, E: EthSpec> {
         partial_getter(rename = "execution_requests_electra")
     )]
     pub execution_requests: &'block ExecutionRequestsElectra<E>,
-    #[superstruct(only(Gloas, Heze), partial_getter(rename = "execution_requests_gloas"))]
+    #[superstruct(only(Gloas), partial_getter(rename = "execution_requests_gloas"))]
     pub execution_requests: &'block ExecutionRequestsGloas<E>,
+    #[superstruct(only(Heze), partial_getter(rename = "execution_requests_heze"))]
+    pub execution_requests: &'block ExecutionRequestsHeze<E>,
 }
 
 impl<'block, E: EthSpec> NewPayloadRequest<'block, E> {
@@ -108,7 +110,7 @@ impl<'block, E: EthSpec> NewPayloadRequest<'block, E> {
             Self::Electra(r) => Some(ExecutionRequestsRef::Electra(r.execution_requests)),
             Self::Fulu(r) => Some(ExecutionRequestsRef::Electra(r.execution_requests)),
             Self::Gloas(r) => Some(ExecutionRequestsRef::Gloas(r.execution_requests)),
-            Self::Heze(r) => Some(ExecutionRequestsRef::Gloas(r.execution_requests)),
+            Self::Heze(r) => Some(ExecutionRequestsRef::Heze(r.execution_requests)),
         }
     }
 
@@ -239,8 +241,29 @@ impl<'a, E: EthSpec> TryFrom<ExecutionPayloadRef<'a, E>> for NewPayloadRequest<'
     }
 }
 
-// TODO(EIP-7732) build out the following when it's needed like in Mark's branch
-// impl<'a, E: EthSpec> TryFrom<ExecutionEnvelopeRef<'a, E>> for NewPayloadRequest<E> {
+impl<'a, E: EthSpec> NewPayloadRequest<'a, E> {
+    /// Build the request for an envelope's payload. The versioned hashes come from the bid in the
+    /// envelope's block, which the envelope doesn't carry.
+    pub fn from_envelope(
+        envelope: ExecutionPayloadEnvelopeRef<'a, E>,
+        versioned_hashes: Vec<VersionedHash>,
+    ) -> Self {
+        match envelope {
+            ExecutionPayloadEnvelopeRef::Gloas(envelope) => Self::Gloas(NewPayloadRequestGloas {
+                execution_payload: &envelope.payload,
+                versioned_hashes,
+                parent_beacon_block_root: envelope.parent_beacon_block_root,
+                execution_requests: &envelope.execution_requests,
+            }),
+            ExecutionPayloadEnvelopeRef::Heze(envelope) => Self::Heze(NewPayloadRequestHeze {
+                execution_payload: &envelope.payload,
+                versioned_hashes,
+                parent_beacon_block_root: envelope.parent_beacon_block_root,
+                execution_requests: &envelope.execution_requests,
+            }),
+        }
+    }
+}
 
 // The test block is a real mainnet block.
 #[cfg(all(test, not(feature = "spec-minimal")))]

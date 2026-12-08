@@ -156,7 +156,14 @@ impl<'a, E: EthSpec, Payload: AbstractExecPayload<E>> Web3SignerObject<'a, E, Pa
     }
 
     pub fn execution_payload_envelope(envelope: &'a ExecutionPayloadEnvelope<E>) -> Self {
-        Web3SignerObject::ExecutionPayloadEnvelope(VersionedForkData::gloas(envelope))
+        let version = match envelope {
+            ExecutionPayloadEnvelope::Gloas(_) => ForkName::Gloas,
+            ExecutionPayloadEnvelope::Heze(_) => ForkName::Heze,
+        };
+        Web3SignerObject::ExecutionPayloadEnvelope(VersionedForkData {
+            version,
+            data: envelope,
+        })
     }
 
     pub fn payload_attestation_message(data: &'a PayloadAttestationData) -> Self {
@@ -221,7 +228,7 @@ mod tests {
     use super::*;
     use bls::FixedBytesExtended;
     use builder_types::RequestAuthData;
-    use types::{FullPayload, Spec};
+    use types::{ExecutionPayloadEnvelopeGloas, FullPayload, Spec};
 
     type E = Spec;
     type Payload = FullPayload<E>;
@@ -253,7 +260,7 @@ mod tests {
 
     #[test]
     fn execution_payload_envelope_request_shape() {
-        let envelope = ExecutionPayloadEnvelope::<E>::empty();
+        let envelope = ExecutionPayloadEnvelope::Gloas(ExecutionPayloadEnvelopeGloas::<E>::empty());
         let value = serialize(
             MessageType::ExecutionPayloadEnvelope,
             Some(dummy_fork_info()),
