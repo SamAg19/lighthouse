@@ -159,7 +159,7 @@ impl<E: EthSpec> RangeSyncBlock<E> {
             // Skip the finalized-slot check; range sync imports historical (finalized) blocks.
             let latest_finalized_slot = Slot::new(0);
             verify_envelope_consistency(
-                envelope.message(),
+                &envelope.message(),
                 &block,
                 execution_bid,
                 latest_finalized_slot,

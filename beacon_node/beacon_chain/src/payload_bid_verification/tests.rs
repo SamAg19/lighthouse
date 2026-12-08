@@ -13,10 +13,12 @@ use state_processing::genesis::genesis_block;
 use store::{HotColdDB, StoreConfig, StoreOp};
 use types::{
     Address, BeaconState, BuilderExitRequest, BuilderPendingWithdrawal, ChainSpec, Checkpoint,
-    Domain, Epoch, EthSpec, ExecutionBlockHash, ExecutionPayloadBid, ExecutionPayloadEnvelope,
-    ExecutionPayloadHeader, ExecutionPayloadHeaderFulu, Hash256, ProposerPreferences,
-    SignedBeaconBlock, SignedExecutionPayloadBid, SignedExecutionPayloadEnvelope,
-    SignedProposerPreferences, SignedRoot, Slot, Spec, consts::gloas::PAYLOAD_BUILDER_VERSION,
+    Domain, Epoch, EthSpec, ExecutionBlockHash, ExecutionPayloadBid, ExecutionPayloadEnvelopeGloas,
+    ExecutionPayloadEnvelopeHeze, ExecutionPayloadHeader, ExecutionPayloadHeaderFulu, Hash256,
+    ProposerPreferences, SignedBeaconBlock, SignedExecutionPayloadBid,
+    SignedExecutionPayloadEnvelope, SignedExecutionPayloadEnvelopeGloas,
+    SignedExecutionPayloadEnvelopeHeze, SignedProposerPreferences, SignedRoot, Slot, Spec,
+    consts::gloas::PAYLOAD_BUILDER_VERSION,
 };
 
 use proto_array::{Block as ProtoBlock, ExecutionStatus};
@@ -324,25 +326,39 @@ impl TestContext {
         fork_block_root
     }
 
+    /// Store an envelope for the block at `block_root` and `slot`, in that slot's fork, carrying
+    /// `builder_exit`.
     fn put_envelope_with_builder_exit(
         &self,
         block_root: Hash256,
+        slot: Slot,
         builder_exit: BuilderExitRequest,
     ) {
-        let mut envelope = ExecutionPayloadEnvelope::<E>::empty();
-        envelope
-            .execution_requests
-            .builder_exits
-            .push(builder_exit)
-            .unwrap();
+        let signed_envelope = if self.spec.fork_name_at_slot::<E>(slot).heze_enabled() {
+            let mut envelope = ExecutionPayloadEnvelopeHeze::<E>::empty();
+            envelope
+                .execution_requests
+                .builder_exits
+                .push(builder_exit)
+                .unwrap();
+            SignedExecutionPayloadEnvelope::Heze(SignedExecutionPayloadEnvelopeHeze {
+                message: envelope,
+                signature: Signature::empty(),
+            })
+        } else {
+            let mut envelope = ExecutionPayloadEnvelopeGloas::<E>::empty();
+            envelope
+                .execution_requests
+                .builder_exits
+                .push(builder_exit)
+                .unwrap();
+            SignedExecutionPayloadEnvelope::Gloas(SignedExecutionPayloadEnvelopeGloas {
+                message: envelope,
+                signature: Signature::empty(),
+            })
+        };
         self.store
-            .put_payload_envelope(
-                &block_root,
-                &SignedExecutionPayloadEnvelope {
-                    message: envelope,
-                    signature: Signature::empty(),
-                },
-            )
+            .put_payload_envelope(&block_root, &signed_envelope)
             .expect("should store payload envelope");
     }
 }
@@ -716,6 +732,7 @@ fn parent_payload_exits_builder_on_matching_exit_request() {
         ctx.slot_1_proto_block(exit_test_parent_root(), exit_test_parent_payload_hash());
     ctx.put_envelope_with_builder_exit(
         exit_test_parent_root(),
+        parent_block.slot,
         BuilderExitRequest {
             source_address: builder.execution_address,
             pubkey: builder.pubkey,
@@ -740,6 +757,7 @@ fn parent_payload_exit_from_other_address_does_not_exit_builder() {
         ctx.slot_1_proto_block(exit_test_parent_root(), exit_test_parent_payload_hash());
     ctx.put_envelope_with_builder_exit(
         exit_test_parent_root(),
+        parent_block.slot,
         BuilderExitRequest {
             source_address: Address::repeat_byte(0xee),
             pubkey: builder.pubkey,
@@ -780,6 +798,7 @@ fn parent_payload_exit_check_uses_summary_after_body_pruning() {
         ctx.slot_1_proto_block(exit_test_parent_root(), exit_test_parent_payload_hash());
     ctx.put_envelope_with_builder_exit(
         exit_test_parent_root(),
+        parent_block.slot,
         BuilderExitRequest {
             source_address: builder.execution_address,
             pubkey: builder.pubkey,

@@ -2866,11 +2866,7 @@ async fn gloas_payload_database_invariants() {
         let (child_contents, child_envelope, child_state) = rig
             .make_block_with_envelope_on(state, child_slot, PayloadStatus::Empty)
             .await;
-        assert!(
-            !child_contents
-                .0
-                .is_parent_block_full(envelope.message.payload.block_hash)
-        );
+        assert!(!child_contents.0.is_parent_block_full(envelope.block_hash()));
         let child_root = child_contents.0.canonical_root();
         let child_state_root = child_contents.0.state_root();
         rig.process_block(child_slot, child_root, child_contents)
@@ -6100,7 +6096,11 @@ async fn data_info_schema_v32_migration() {
 #[tokio::test]
 async fn payload_envelope_storage_body_encoding() {
     let db_path = tempdir().unwrap();
-    let store = get_store_generic(&db_path, StoreConfig::default(), test_spec::<E>());
+    let store = get_store_generic(
+        &db_path,
+        StoreConfig::default(),
+        ForkName::Gloas.make_genesis_spec(E::default_spec()),
+    );
     let block_root = Hash256::repeat_byte(0x11);
 
     for payload in [
@@ -6122,8 +6122,8 @@ async fn payload_envelope_storage_body_encoding() {
             ..Default::default()
         },
     ] {
-        let envelope = SignedExecutionPayloadEnvelope {
-            message: ExecutionPayloadEnvelope {
+        let envelope = SignedExecutionPayloadEnvelopeGloas {
+            message: ExecutionPayloadEnvelopeGloas {
                 payload,
                 execution_requests: Default::default(),
                 builder_index: 42,
@@ -6132,7 +6132,9 @@ async fn payload_envelope_storage_body_encoding() {
             },
             signature: Signature::empty(),
         };
-        store.put_payload_envelope(&block_root, &envelope).unwrap();
+        store
+            .put_payload_envelope(&block_root, &envelope.clone().into())
+            .unwrap();
         assert_eq!(
             store
                 .hot_db
@@ -6142,7 +6144,7 @@ async fn payload_envelope_storage_body_encoding() {
         );
         assert_eq!(
             store.get_signed_payload_envelope(&block_root).unwrap(),
-            Some(envelope)
+            Some(envelope.into())
         );
     }
 }
@@ -6150,10 +6152,14 @@ async fn payload_envelope_storage_body_encoding() {
 #[tokio::test]
 async fn payload_envelope_schema_v31_migration() {
     let db_path = tempdir().unwrap();
-    let store = get_store_generic(&db_path, StoreConfig::default(), test_spec::<E>());
+    let store = get_store_generic(
+        &db_path,
+        StoreConfig::default(),
+        ForkName::Gloas.make_genesis_spec(E::default_spec()),
+    );
     let block_root = Hash256::repeat_byte(0x11);
-    let envelope = SignedExecutionPayloadEnvelope {
-        message: ExecutionPayloadEnvelope {
+    let envelope = SignedExecutionPayloadEnvelopeGloas {
+        message: ExecutionPayloadEnvelopeGloas {
             payload: ExecutionPayloadGloas {
                 block_hash: ExecutionBlockHash::repeat_byte(0x22),
                 ..Default::default()
@@ -6186,7 +6192,7 @@ async fn payload_envelope_schema_v31_migration() {
     );
     assert_eq!(
         store.get_signed_payload_envelope(&block_root).unwrap(),
-        Some(envelope.clone())
+        Some(envelope.clone().into())
     );
 
     migrate_schema::<DiskHarnessType<E>>(store.clone(), SchemaVersion(31), SchemaVersion(30))
@@ -6199,7 +6205,7 @@ async fn payload_envelope_schema_v31_migration() {
     );
     assert_eq!(
         store.get_signed_payload_envelope(&block_root).unwrap(),
-        Some(envelope)
+        Some(envelope.into())
     );
 }
 
@@ -6255,7 +6261,7 @@ async fn payload_envelope_schema_v31_migration_discards_finalized_empty_envelope
             assert_eq!(
                 child_contents
                     .0
-                    .is_parent_block_full(parent_envelope.message.payload.block_hash),
+                    .is_parent_block_full(parent_envelope.block_hash()),
                 parent_payload_status == PayloadStatus::Full
             );
             rig.process_block(child_slot, child_root, child_contents)
@@ -6329,13 +6335,13 @@ fn check_payload_envelope_schema_v31_migration_pruning(prune_payloads: bool) {
             prune_payloads,
             ..StoreConfig::default()
         },
-        test_spec::<E>(),
+        ForkName::Gloas.make_genesis_spec(E::default_spec()),
     );
     let split_slot = Slot::new(8);
     store.set_split(split_slot, Hash256::zero(), Hash256::zero());
 
-    let envelopes = [0, 7, 8, 9].map(|slot| SignedExecutionPayloadEnvelope {
-        message: ExecutionPayloadEnvelope {
+    let envelopes = [0, 7, 8, 9].map(|slot| SignedExecutionPayloadEnvelopeGloas {
+        message: ExecutionPayloadEnvelopeGloas {
             payload: ExecutionPayloadGloas {
                 slot_number: Slot::new(slot),
                 block_hash: ExecutionBlockHash::from_root(Hash256::from_low_u64_be(slot + 1)),
@@ -6386,7 +6392,7 @@ fn check_payload_envelope_schema_v31_migration_pruning(prune_payloads: bool) {
             summary.as_ssz_bytes(),
             SignedExecutionPayloadEnvelopeSummary::from(&envelope).as_ssz_bytes()
         );
-        let retain_body = !prune_payloads || envelope.slot() >= split_slot;
+        let retain_body = !prune_payloads || envelope.message.slot() >= split_slot;
         assert_eq!(
             store
                 .hot_db
@@ -6402,11 +6408,11 @@ fn check_payload_envelope_schema_v31_migration_pruning(prune_payloads: bool) {
                 .unwrap(),
             retain_body,
             "unexpected body retention at slot {}",
-            envelope.slot()
+            envelope.message.slot()
         );
         assert_eq!(
             store.get_signed_payload_envelope(&block_root).unwrap(),
-            retain_body.then_some(envelope)
+            retain_body.then_some(envelope.into())
         );
     }
 }

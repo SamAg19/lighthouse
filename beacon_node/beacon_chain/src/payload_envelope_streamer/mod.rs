@@ -14,8 +14,8 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tracing::{debug, error, warn};
 use types::{
-    EthSpec, ExecutionBlockHash, ExecutionPayloadRef, ExecutionRequestsRef, Hash256,
-    SignedExecutionPayloadEnvelope, SignedExecutionPayloadEnvelopeSummary, Slot,
+    EthSpec, ExecutionBlockHash, Hash256, SignedExecutionPayloadEnvelope,
+    SignedExecutionPayloadEnvelopeSummary, Slot,
 };
 
 #[cfg(not(test))]
@@ -104,9 +104,12 @@ impl<T: BeaconChainTypes> PayloadEnvelopeStreamer<T> {
         }
 
         match self.adapter.get_payload_body(beacon_block_root) {
-            Ok(Some(payload_body)) => {
-                LoadedEnvelope::Complete(Ok(Some(Arc::new(summary.into_envelope(payload_body)))))
-            }
+            Ok(Some(payload_body)) => LoadedEnvelope::Complete(
+                summary
+                    .into_envelope(payload_body)
+                    .map(|envelope| Some(Arc::new(envelope)))
+                    .map_err(BeaconChainError::from),
+            ),
             Ok(None) => LoadedEnvelope::NeedsPayload(Box::new(summary)),
             Err(error) => LoadedEnvelope::Complete(Err(BeaconChainError::DBError(error))),
         }
@@ -293,13 +296,12 @@ fn reconstruct_envelope_from_body<E: EthSpec>(
         payload_body.transactions,
         withdrawals,
         block_access_list,
-    );
+    )?;
+    let message = envelope.message();
     let (computed_payload_hash, _) = execution_layer::calculate_execution_block_hash(
-        ExecutionPayloadRef::Gloas(&envelope.message.payload),
-        Some(envelope.message.parent_beacon_block_root),
-        Some(ExecutionRequestsRef::Gloas(
-            &envelope.message.execution_requests,
-        )),
+        message.payload(),
+        Some(message.parent_beacon_block_root()),
+        Some(message.execution_requests()),
     );
     if expected_payload_hash != computed_payload_hash {
         return Err(Error::ComputedPayloadHashMismatch {

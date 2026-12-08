@@ -60,6 +60,7 @@ pub type BuilderExitRequests<E> =
             arbitrary(bound = "E: EthSpec"),
         ),
     ),
+    ref_attributes(derive(Debug, TreeHash), tree_hash(enum_behaviour = "transparent")),
     specific_variant_attributes(
         Gloas(tree_hash(
         struct_behaviour = "progressive_container",
@@ -201,6 +202,19 @@ impl<E: EthSpec> ExecutionRequests<E> {
     pub fn requests_hash(&self) -> Hash256 {
         execution_requests_hash(&self.get_execution_requests_list())
     }
+
+    /// Convert a parent payload's requests to the variant of the child block's fork.
+    ///
+    /// Only a Gloas parent with a Heze child changes the variant; its PQ registration request lists
+    /// start empty. Any other combination is an error.
+    pub fn into_child_fork(self, child_fork: ForkName) -> Result<Self, BeaconStateError> {
+        match (self, child_fork) {
+            (Self::Gloas(requests), ForkName::Gloas) => Ok(Self::Gloas(requests)),
+            (Self::Gloas(requests), ForkName::Heze) => Ok(Self::Heze((&requests).into())),
+            (Self::Heze(requests), ForkName::Heze) => Ok(Self::Heze(requests)),
+            _ => Err(BeaconStateError::IncorrectStateVariant),
+        }
+    }
 }
 
 impl<'a, E: EthSpec> ExecutionRequestsRef<'a, E> {
@@ -335,6 +349,22 @@ impl<E: EthSpec> TryFrom<&ExecutionRequestsElectra<E>> for ExecutionRequestsGloa
             builder_deposits: ProgressiveVariableList::default(),
             builder_exits: ProgressiveVariableList::default(),
         })
+    }
+}
+
+impl<E: EthSpec> From<&ExecutionRequestsGloas<E>> for ExecutionRequestsHeze<E> {
+    /// Re-type Gloas requests as the Heze variant, for a Gloas parent at the Heze fork boundary.
+    /// The Heze-only PQ registration request lists start empty.
+    fn from(requests: &ExecutionRequestsGloas<E>) -> Self {
+        Self {
+            deposits: requests.deposits.clone(),
+            withdrawals: requests.withdrawals.clone(),
+            consolidations: requests.consolidations.clone(),
+            builder_deposits: requests.builder_deposits.clone(),
+            builder_exits: requests.builder_exits.clone(),
+            validator_pq_registrations: ProgressiveVariableList::default(),
+            builder_pq_registrations: ProgressiveVariableList::default(),
+        }
     }
 }
 

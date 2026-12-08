@@ -8,9 +8,10 @@ use futures::StreamExt;
 use std::collections::HashMap;
 use task_executor::test_utils::TestRuntime;
 use types::{
-    BlockAccessList, ExecutionBlockHash, ExecutionPayloadBody, ExecutionPayloadEnvelope,
+    BlockAccessList, ExecutionBlockHash, ExecutionPayloadBody, ExecutionPayloadEnvelopeGloas,
     ExecutionPayloadGloas, ExecutionPayloadRef, ExecutionRequestsGloas, ExecutionRequestsRef,
-    Hash256, SignedExecutionPayloadEnvelope, SignedExecutionPayloadEnvelopeSummary, Slot, Spec,
+    Hash256, SignedExecutionPayloadEnvelope, SignedExecutionPayloadEnvelopeGloas,
+    SignedExecutionPayloadEnvelopeSummary, Slot, Spec,
 };
 
 type E = Spec;
@@ -75,16 +76,18 @@ fn build_chain(
                 Some(ExecutionRequestsRef::Gloas(&execution_requests)),
             )
             .0;
-            Some(SignedExecutionPayloadEnvelope {
-                message: ExecutionPayloadEnvelope {
-                    payload,
-                    execution_requests,
-                    builder_index: 0,
-                    beacon_block_root: block_root,
-                    parent_beacon_block_root: Hash256::ZERO,
+            Some(SignedExecutionPayloadEnvelope::Gloas(
+                SignedExecutionPayloadEnvelopeGloas {
+                    message: ExecutionPayloadEnvelopeGloas {
+                        payload,
+                        execution_requests,
+                        builder_index: 0,
+                        beacon_block_root: block_root,
+                        parent_beacon_block_root: Hash256::ZERO,
+                    },
+                    signature: Signature::empty(),
                 },
-                signature: Signature::empty(),
-            })
+            ))
         } else {
             None
         };
@@ -139,12 +142,20 @@ fn mock_envelopes_with_pruned_payloads(
                     .envelope
                     .as_ref()
                     .filter(|_| !pruned_payload_slots.contains(&entry.slot.as_u64()))
-                    .map(|envelope| ExecutionPayloadBody::from(&envelope.message.payload)),
+                    .map(|envelope| ExecutionPayloadBody::from(gloas_payload(envelope))),
             )
         })
         .collect();
     mock.expect_get_payload_body()
         .returning(move |root| Ok(payload_map.get(root).cloned().flatten()));
+}
+
+/// The payload of a test envelope, which is always Gloas.
+fn gloas_payload(envelope: &SignedExecutionPayloadEnvelope<E>) -> &ExecutionPayloadGloas<E> {
+    &envelope
+        .message_gloas()
+        .expect("test envelopes are Gloas")
+        .payload
 }
 
 fn payload_body(payload: &ExecutionPayloadGloas<E>) -> ExecutionPayloadBodyV2<E> {
@@ -333,7 +344,7 @@ async fn stream_reconstructs_pruned_envelopes() {
         .iter()
         .filter(|entry| [2, 4].contains(&entry.slot.as_u64()))
         .map(|entry| {
-            let payload = entry.envelope.as_ref().unwrap().message.payload.clone();
+            let payload = gloas_payload(entry.envelope.as_ref().unwrap()).clone();
             (payload.block_hash, payload_body(&payload))
         })
         .collect();
@@ -366,7 +377,7 @@ async fn stream_batches_pruned_envelope_requests() {
     let payload_bodies: HashMap<ExecutionBlockHash, ExecutionPayloadBodyV2<E>> = chain
         .iter()
         .map(|entry| {
-            let payload = entry.envelope.as_ref().unwrap().message.payload.clone();
+            let payload = gloas_payload(entry.envelope.as_ref().unwrap()).clone();
             (payload.block_hash, payload_body(&payload))
         })
         .collect();
@@ -448,7 +459,7 @@ async fn stream_rejects_payload_body_with_wrong_hash() {
     mock_envelopes_with_pruned_payloads(&mut mock, &chain, &[1]);
     mock.expect_block_has_canonical_payload().times(0);
 
-    let mut wrong_body = payload_body(&chain[0].envelope.as_ref().unwrap().message.payload);
+    let mut wrong_body = payload_body(gloas_payload(chain[0].envelope.as_ref().unwrap()));
     wrong_body.block_access_list =
         Some(BlockAccessList::new(vec![1]).expect("valid block access list"));
     mock.expect_get_payload_bodies_by_hash_v2()
@@ -477,7 +488,7 @@ async fn stream_rejects_payload_body_without_withdrawals() {
     mock_envelopes_with_pruned_payloads(&mut mock, &chain, &[1]);
     mock.expect_block_has_canonical_payload().times(0);
 
-    let mut body = payload_body(&chain[0].envelope.as_ref().unwrap().message.payload);
+    let mut body = payload_body(gloas_payload(chain[0].envelope.as_ref().unwrap()));
     body.withdrawals = None;
     mock.expect_get_payload_bodies_by_hash_v2()
         .times(1)
@@ -505,7 +516,7 @@ async fn stream_rejects_payload_body_without_block_access_list() {
     mock_envelopes_with_pruned_payloads(&mut mock, &chain, &[1]);
     mock.expect_block_has_canonical_payload().times(0);
 
-    let mut body = payload_body(&chain[0].envelope.as_ref().unwrap().message.payload);
+    let mut body = payload_body(gloas_payload(chain[0].envelope.as_ref().unwrap()));
     body.block_access_list = None;
     mock.expect_get_payload_bodies_by_hash_v2()
         .times(1)

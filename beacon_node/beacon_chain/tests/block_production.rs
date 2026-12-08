@@ -15,7 +15,7 @@ use std::sync::Arc;
 use types::{
     Address, BeaconBlock, BeaconState, Checkpoint, Epoch, ExecutionBlockHash, ExecutionPayloadBid,
     ExecutionPayloadHeader, ExecutionPayloadHeaderFulu, ExecutionRequests, ExecutionRequestsGloas,
-    Hash256, SignedExecutionPayloadBid, Slot, Spec, WithdrawalRequest,
+    ExecutionRequestsRef, Hash256, SignedExecutionPayloadBid, Slot, Spec, WithdrawalRequest,
     consts::gloas::PAYLOAD_BUILDER_VERSION,
 };
 
@@ -107,7 +107,14 @@ async fn gloas_block_production_filters_exits_with_parent_partial_withdrawals() 
         .make_block_with_envelope(parent_state, child_slot)
         .await;
     let body = block_contents.0.message().body();
-    assert_eq!(body.parent_execution_requests().unwrap(), &requests);
+    // Compare EIP-7685 request lists: a Heze child carries these requests with empty PQ lists,
+    // which the list leaves out.
+    assert_eq!(
+        body.parent_execution_requests()
+            .unwrap()
+            .get_execution_requests_list(),
+        ExecutionRequestsRef::Gloas(&requests).get_execution_requests_list()
+    );
     let included_exits: Vec<_> = body
         .voluntary_exits()
         .iter()

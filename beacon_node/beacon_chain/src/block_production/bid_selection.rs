@@ -21,9 +21,11 @@
 
 use sensitive_url::SensitiveUrl;
 use std::sync::Arc;
+use superstruct::superstruct;
 use types::{
-    EthSpec, ExecutionPayloadGloas, ExecutionRequestsGloas, SignedExecutionPayloadBid, Slot,
-    Uint256,
+    EthSpec, ExecutionPayloadGloas, ExecutionPayloadHeze, ExecutionPayloadRef,
+    ExecutionRequestsGloas, ExecutionRequestsHeze, ExecutionRequestsRef, SignedExecutionPayloadBid,
+    Slot, Uint256,
 };
 
 const GWEI_TO_WEI: u64 = 1_000_000_000;
@@ -39,14 +41,41 @@ fn gwei_to_wei(gwei: u64) -> Uint256 {
 /// Data needed to construct an `ExecutionPayloadEnvelope`, carried by the local candidate and
 /// materialized only if it wins.
 ///
-/// Fork-coupling seam: `payload`/`execution_requests` are concrete Gloas types. Selection never
-/// inspects them.
+/// Fork-coupling seam: one variant per fork, so `payload`/`execution_requests` always come from the
+/// same fork. Selection never inspects them.
+#[superstruct(variants(Gloas, Heze))]
 pub struct ExecutionPayloadData<E: EthSpec> {
+    #[superstruct(only(Gloas), partial_getter(rename = "payload_gloas"))]
     pub payload: ExecutionPayloadGloas<E>,
+    #[superstruct(only(Heze), partial_getter(rename = "payload_heze"))]
+    pub payload: ExecutionPayloadHeze<E>,
+    #[superstruct(only(Gloas), partial_getter(rename = "execution_requests_gloas"))]
     pub execution_requests: ExecutionRequestsGloas<E>,
+    #[superstruct(only(Heze), partial_getter(rename = "execution_requests_heze"))]
+    pub execution_requests: ExecutionRequestsHeze<E>,
+    #[superstruct(getter(copy))]
     pub builder_index: u64,
+    #[superstruct(getter(copy))]
     pub slot: Slot,
     pub blobs_and_proofs: (types::BlobsList<E>, types::KzgProofs<E>),
+}
+
+impl<E: EthSpec> ExecutionPayloadData<E> {
+    /// Unified access to the `payload` field, whose type differs per fork.
+    pub fn payload(&self) -> ExecutionPayloadRef<'_, E> {
+        match self {
+            Self::Gloas(data) => ExecutionPayloadRef::Gloas(&data.payload),
+            Self::Heze(data) => ExecutionPayloadRef::Heze(&data.payload),
+        }
+    }
+
+    /// Unified access to the `execution_requests` field, whose type differs per fork.
+    pub fn execution_requests(&self) -> ExecutionRequestsRef<'_, E> {
+        match self {
+            Self::Gloas(data) => ExecutionRequestsRef::Gloas(&data.execution_requests),
+            Self::Heze(data) => ExecutionRequestsRef::Heze(&data.execution_requests),
+        }
+    }
 }
 
 /// Where a payload bid came from, and the per-source data the winner needs (plus each source's
@@ -354,13 +383,13 @@ mod tests {
                 },
                 signature: Signature::empty(),
             },
-            ExecutionPayloadData {
+            ExecutionPayloadData::Gloas(ExecutionPayloadDataGloas {
                 payload: ExecutionPayloadGloas::default(),
                 execution_requests: ExecutionRequestsGloas::default(),
                 builder_index: LOCAL_BUILDER,
                 slot: Slot::new(0),
                 blobs_and_proofs: (VariableList::empty(), VariableList::empty()),
-            },
+            }),
             gwei(block_value_gwei),
             should_override_builder,
         )
